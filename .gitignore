@@ -1,0 +1,35 @@
+# Rust / build output
+/target/
+# Cargo.lock is committed: this crate produces a binary and the Nix build needs
+# it for reproducible, offline dependency resolution.
+
+# Dioxus CLI build output (dx 0.7 writes under target/dx/, covered by /target/)
+**/*.rs.bk
+
+# Nix
+/result
+/result-*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local tooling config
+.claude/settings.local.json
+
+# Database (runtime-generated) + sqlite/turso sidecar files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

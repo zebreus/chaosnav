@@ -1,0 +1,115 @@
+:root {
+    --bg: #0e1116;
+    --panel: #161b22;
+    --fg: #e6edf3;
+    --muted: #8b949e;
+    --accent: #2f81f7;
+    --stale: #d29922;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.topbar {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    background: var(--panel);
+    border-bottom: 1px solid #21262d;
+}
+
+.topbar h1 {
+    margin: 0;
+    font-size: 1.25rem;
+}
+
+.tagline {
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+
+.layout {
+    display: flex;
+    height: calc(100% - 3.25rem);
+}
+
+.map {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    background:
+        repeating-linear-gradient(0deg, #11161d 0 39px, #1b222b 39px 40px),
+        repeating-linear-gradient(90deg, #11161d 0 39px, #1b222b 39px 40px);
+}
+
+.map-placeholder {
+    color: var(--muted);
+}
+
+.sidebar {
+    width: 18rem;
+    padding: 1rem;
+    background: var(--panel);
+    border-left: 1px solid #21262d;
+    overflow-y: auto;
+}
+
+.levels {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+}
+
+.levels button {
+    flex: 1;
+    padding: 0.4rem;
+    background: #21262d;
+    color: var(--fg);
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.levels button:hover {
+    border-color: var(--accent);
+}
+
+.level-readout {
+    min-width: 2.5rem;
+    text-align: center;
+    color: var(--muted);
+}
+
+.live h2 {
+    font-size: 0.9rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+}
+
+.live ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.live li {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid #21262d;
+}
+
+.stale {
+    color: var(--stale);
+}
