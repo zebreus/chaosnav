@@ -38,6 +38,7 @@ let
       (src + "/Cargo.lock")
       (src + "/src")
       (src + "/assets")
+      (src + "/data") # vendored IMDF venue, embedded via include_str!
     ];
   };
 

@@ -15,12 +15,17 @@ live schedule data instead.
 > no WiFi-scan positioning. It's a *live, searchable, located map* — closer to a
 > smart venue directory than to c3nav.
 
-> **Status: early scaffold.** This document describes the intended product. The
-> code today is a Dioxus fullstack skeleton (map placeholder, manual level
-> switcher, and one stubbed live-schedule server function) plus a complete Nix
-> build/deploy setup. The capabilities below (IMDF, Turso, offline, geolocation,
-> schedule import) are the *plan* — see [MVP build order](#mvp-build-order-tracer-bullet-slices),
-> not yet implemented.
+> **Status: working tracer bullet.** MVP slices 1–4 are implemented and run
+> against a *real* building — Apple's MIT-licensed **"Dinoseum"** IMDF sample
+> (the San Jose McEnery Convention Center, 4 levels, 289 units), vendored under
+> [`data/imdf/`](data/imdf/). Today the app **imports the IMDF, projects it, and
+> renders the active level as SVG**; lets you **switch floors**, **search** rooms /
+> restrooms / shops and **fly to** them across floors, shows a **you-are-here dot +
+> accuracy circle** (browser Geolocation, with a demo fallback), and overlays a
+> **live schedule bound to real rooms**. Still on the [plan](#mvp-build-order-tracer-bullet-slices):
+> Turso persistence, a real schedule importer, the admin binding UI, and the
+> service-worker offline layer (slices 4b–6). The schedule is currently a stubbed
+> server function bound to real room IDs.
 
 ## Core value (the whole product)
 
@@ -111,14 +116,24 @@ the choice.
 ```
 chaosnav/
 ├── Cargo.toml            # single-crate Dioxus 0.7 fullstack app (web + server features)
-├── src/main.rs           # router, components, and #[get]/#[post] server functions
+├── src/
+│   ├── main.rs           # router, UI components, map rendering, #[get] server functions
+│   ├── model.rs          # shared types (Venue/Level/Unit/Label) + the projection
+│   └── imdf.rs           # server-only IMDF importer (GeoJSON → projected SVG paths)
 ├── assets/               # main.css, favicon (content-hashed by the asset! macro)
+├── data/imdf/            # vendored Apple "Dinoseum" IMDF sample (embedded via include_str!)
 ├── flake.nix             # fenix + crane; packages, devShell, NixOS module, VM test
 └── nix/
     ├── package.nix       # builds the dx bundle (server binary + public/) via crane
     ├── module.nix        # hardened systemd service (NixOS module)
     └── vm-smoke-test.nix # boots a VM and probes the HTTP endpoints
 ```
+
+The importer ([`src/imdf.rs`](src/imdf.rs)) runs only on the server: it parses the
+embedded GeoJSON, projects every coordinate into a local equirectangular
+meter-space, and pre-builds each unit's SVG `path` — so the WASM client ships no
+GeoJSON parser and does no geo math. The client plots the live Geolocation fix
+into the same meter-space using the projection parameters sent with the venue.
 
 It is a **single-crate Dioxus fullstack** app (the recommended 0.7 layout): one crate
 compiles to a `web` client (WASM) and a `server` (Axum). Platform code is gated behind
@@ -172,19 +187,35 @@ Deploy on NixOS via the flake's module:
 
 ## MVP build order (tracer-bullet slices)
 
-1. **IMDF import + SVG render of one level** (static, no live data) — proves the
-   renderer, the riskiest piece.
-2. **Level switcher + search over IMDF amenities** — core value #1, fully offline.
-3. **Geolocation blue dot + accuracy circle** — core value #3.
-4. **Schedule importer → Turso → cached JSON → poll → overlay on rooms** — bindings
-   hardcoded at first.
-5. **Admin login + binding UI** — replaces the hardcoded bindings.
-6. **Service worker / PWA offline + stale badges** — hardens for the venue.
+1. ✅ **IMDF import + SVG render of one level** (static, no live data) — proves the
+   renderer, the riskiest piece. *Done: real building, ~290 units, projected on import.*
+2. ✅ **Level switcher + search over IMDF amenities** — core value #1. *Done:
+   4 floors, only the active level renders; search spans rooms + amenities + shops
+   and flies to the result across floors.*
+3. ✅ **Geolocation blue dot + accuracy circle** — core value #3. *Done: browser
+   Geolocation via a JS eval, plotted through the venue projection, with a demo
+   fallback (the sample venue is in San Jose).*
+4. 🟡 **Schedule importer → Turso → cached JSON → poll → overlay on rooms.** *The
+   overlay + room binding are done (live rooms highlighted, clickable); the importer
+   and Turso are still stubbed by a server function returning real room IDs.*
+5. ⬜ **Admin login + binding UI** — replaces the hardcoded bindings.
+6. ⬜ **Service worker / PWA offline + stale badges** — hardens for the venue.
 
 ## Biggest open risk
 
-The custom SVG renderer is the whole bet. Before committing weeks to it, spike step
-1 against a *real* IMDF file (an Apple sample venue or a hand-built one) on a *real*
-mid-range phone to confirm SVG VDOM holds up. If it doesn't, the pre-agreed fallback
-is `wgpu` or interop to [MapLibre GL JS](https://maplibre.org/) — a decision driven
-by that measurement, not by argument.
+The custom SVG renderer is the whole bet. The slice-1 spike is **done** and renders a
+real Apple sample venue (~290 SVG polygons per level, only the active level mounted)
+smoothly on a desktop browser, with pan, zoom, and fly-to. The remaining risk is the
+**low-end phone** in a crowded venue — that measurement is still owed. If it doesn't
+hold, the pre-agreed fallback is `wgpu` or interop to
+[MapLibre GL JS](https://maplibre.org/) — a decision driven by that measurement, not
+by argument. Mitigations already in place: active-level-only rendering, import-time
+geometry projection/rounding, and non-scaling strokes.
+
+## Test data & attribution
+
+The vendored map is Apple's **"Dinoseum"** IMDF sample — the San Jose McEnery
+Convention Center — distributed under the MIT license (© 2019 Apple Inc.). See
+[`data/imdf/LICENSE.txt`](data/imdf/LICENSE.txt). It is a complete IMDF archive
+(venue, building, 4 levels, 289 units, amenities, occupants, anchors) and stands in
+for an organizer-supplied bundle until the upload path exists.

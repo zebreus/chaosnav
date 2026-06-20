@@ -4,7 +4,9 @@
     --fg: #e6edf3;
     --muted: #8b949e;
     --accent: #2f81f7;
+    --live: #3fb950;
     --stale: #d29922;
+    --line: #21262d;
 }
 
 * {
@@ -15,6 +17,9 @@ html,
 body {
     margin: 0;
     height: 100%;
+    /* This is an app shell, not a scrolling document — the map and sidebar
+       manage their own overflow. */
+    overflow: hidden;
     background: var(--bg);
     color: var(--fg);
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -26,7 +31,7 @@ body {
     gap: 0.75rem;
     padding: 0.75rem 1rem;
     background: var(--panel);
-    border-bottom: 1px solid #21262d;
+    border-bottom: 1px solid var(--line);
 }
 
 .topbar h1 {
@@ -44,72 +49,351 @@ body {
     height: calc(100% - 3.25rem);
 }
 
+/* ---- Map -------------------------------------------------------------- */
+
 .map {
+    position: relative;
     flex: 1;
     display: grid;
     place-items: center;
     background:
-        repeating-linear-gradient(0deg, #11161d 0 39px, #1b222b 39px 40px),
-        repeating-linear-gradient(90deg, #11161d 0 39px, #1b222b 39px 40px);
+        repeating-linear-gradient(0deg, #0c1118 0 39px, #10151d 39px 40px),
+        repeating-linear-gradient(90deg, #0c1118 0 39px, #10151d 39px 40px);
+    overflow: hidden;
 }
 
 .map-placeholder {
     color: var(--muted);
 }
 
-.sidebar {
-    width: 18rem;
-    padding: 1rem;
-    background: var(--panel);
-    border-left: 1px solid #21262d;
-    overflow-y: auto;
+svg.floor {
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
 }
 
-.levels {
+svg.floor:active {
+    cursor: grabbing;
+}
+
+/* Units, coloured by IMDF category. Strokes stay crisp at any zoom. */
+.unit {
+    fill: #20262e;
+    stroke: #2c333d;
+    stroke-width: 0.35;
+    vector-effect: non-scaling-stroke;
+}
+
+.unit.cat-walkway {
+    fill: #161b22;
+    stroke: #232a33;
+}
+
+.unit.cat-room {
+    fill: #28313d;
+    stroke: #3a4756;
+}
+
+.unit.cat-nonpublic {
+    fill: #1b2026;
+    stroke: #262c34;
+}
+
+.unit.cat-opentobelow {
+    fill: #11151b;
+    stroke: #20262e;
+}
+
+.unit.cat-restroom,
+.unit.cat-restroom-male,
+.unit.cat-restroom-female {
+    fill: #1d3040;
+    stroke: #2f5066;
+}
+
+.unit.cat-elevator,
+.unit.cat-escalator,
+.unit.cat-stairs,
+.unit.cat-steps {
+    fill: #3a2f1c;
+    stroke: #5c4a2b;
+}
+
+.unit.cat-parking {
+    fill: #1a2230;
+}
+
+.unit:hover {
+    fill: #34404e;
+    cursor: pointer;
+}
+
+.unit.hl {
+    fill: var(--accent);
+    stroke: #9cc4ff;
+    stroke-width: 1.2;
+}
+
+.unit.live {
+    fill: #1f3d29;
+    stroke: var(--live);
+    stroke-width: 1;
+    animation: livepulse 2s ease-in-out infinite;
+}
+
+@keyframes livepulse {
+    0%, 100% { stroke-opacity: 0.5; }
+    50% { stroke-opacity: 1; }
+}
+
+/* Markers (amenities, businesses) */
+.marker-dot {
+    fill: var(--muted);
+    stroke: #0e1116;
+    stroke-width: 0.4;
+    vector-effect: non-scaling-stroke;
+}
+
+.marker.kind-restroom .marker-dot { fill: #58a6ff; }
+.marker.kind-elevator .marker-dot,
+.marker.kind-escalator .marker-dot,
+.marker.kind-stairs .marker-dot { fill: #d29922; }
+.marker.kind-exhibit .marker-dot { fill: #db61a2; }
+.marker.kind-occupant .marker-dot { fill: var(--live); }
+
+.marker-text {
+    fill: var(--fg);
+    paint-order: stroke;
+    stroke: #0e1116;
+    stroke-width: 0.7px;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+.room-name {
+    fill: #cdd9e5;
+    paint-order: stroke;
+    stroke: #0e1116;
+    stroke-width: 0.8px;
+    pointer-events: none;
+}
+
+.room-name.live {
+    fill: #7ee2a0;
+    font-weight: 700;
+}
+
+/* You-are-here */
+.geo-acc {
+    fill: rgba(47, 129, 247, 0.15);
+    stroke: var(--accent);
+    stroke-width: 0.5;
+    vector-effect: non-scaling-stroke;
+}
+
+.geo-dot {
+    fill: var(--accent);
+    stroke: #fff;
+    stroke-width: 0.8;
+    vector-effect: non-scaling-stroke;
+}
+
+.map-controls {
+    position: absolute;
+    right: 0.75rem;
+    bottom: 0.75rem;
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-bottom: 1rem;
+    flex-direction: column;
+    gap: 0.25rem;
 }
 
-.levels button {
-    flex: 1;
-    padding: 0.4rem;
-    background: #21262d;
+.map-controls button {
+    width: 2.2rem;
+    height: 2.2rem;
+    font-size: 1rem;
+    background: var(--panel);
     color: var(--fg);
-    border: 1px solid #30363d;
+    border: 1px solid var(--line);
     border-radius: 6px;
     cursor: pointer;
 }
 
-.levels button:hover {
+.map-controls button:hover {
     border-color: var(--accent);
 }
 
-.level-readout {
-    min-width: 2.5rem;
-    text-align: center;
+/* ---- Sidebar ---------------------------------------------------------- */
+
+.sidebar {
+    width: 19rem;
+    padding: 1rem;
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.search {
+    width: 100%;
+    padding: 0.5rem 0.6rem;
+    background: #0e1116;
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 0.9rem;
+}
+
+.search:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.results {
+    list-style: none;
+    margin: -0.5rem 0 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.result {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.45rem 0.6rem;
+    cursor: pointer;
+    border-bottom: 1px solid var(--line);
+}
+
+.result:last-child { border-bottom: none; }
+.result:hover { background: #1c2430; }
+.result-name { font-size: 0.9rem; }
+.result-kind { color: var(--muted); font-size: 0.72rem; text-transform: capitalize; }
+
+.levels {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.level {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.6rem;
+    background: #0e1116;
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+}
+
+.level:hover { border-color: var(--accent); }
+
+.level.on {
+    border-color: var(--accent);
+    background: #14233a;
+}
+
+.level-short {
+    display: inline-grid;
+    place-items: center;
+    min-width: 2rem;
+    height: 1.6rem;
+    padding: 0 0.3rem;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font-weight: 700;
+    font-size: 0.8rem;
+}
+
+.level.on .level-short {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.level-name { font-size: 0.85rem; }
+
+.locate {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.locate-btn {
+    padding: 0.5rem;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.88rem;
+}
+
+.locate-btn.ghost {
+    background: #0e1116;
+    color: var(--fg);
+    border: 1px solid var(--line);
+}
+
+.locate-btn:hover { filter: brightness(1.1); }
+
+.geo-msg {
+    margin: 0;
     color: var(--muted);
+    font-size: 0.78rem;
 }
 
 .live h2 {
-    font-size: 0.9rem;
+    font-size: 0.8rem;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--muted);
+    margin: 0 0 0.5rem;
 }
 
-.live ul {
+.agenda {
     list-style: none;
     padding: 0;
     margin: 0;
 }
 
-.live li {
+.agenda-item {
+    display: flex;
+    gap: 0.6rem;
     padding: 0.5rem 0;
-    border-bottom: 1px solid #21262d;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
 }
 
-.stale {
-    color: var(--stale);
+.agenda-item:hover .agenda-main strong { color: var(--accent); }
+
+.agenda-when {
+    color: var(--live);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.82rem;
+    padding-top: 0.05rem;
 }
+
+.agenda-main {
+    display: flex;
+    flex-direction: column;
+}
+
+.agenda-main strong { font-size: 0.9rem; }
+
+.agenda-meta {
+    color: var(--muted);
+    font-size: 0.76rem;
+}
+
+.stale { color: var(--stale); }
+.muted { color: var(--muted); }

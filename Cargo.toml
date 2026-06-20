@@ -13,6 +13,9 @@ publish = false
 [dependencies]
 dioxus = { version = "0.7", features = ["fullstack", "router"] }
 serde = { version = "1", features = ["derive"] }
+# serde_json is only used by the server-side IMDF importer (src/imdf.rs); it is
+# gated into the `server` feature so it never bloats the wasm client.
+serde_json = { version = "1", optional = true }
 
 # wasm-bindgen does NOT follow semver: the `wasm-bindgen` crate version and the
 # `wasm-bindgen-cli` that `dx` runs must match EXACTLY or dx refuses to bundle the
@@ -23,7 +26,7 @@ wasm-bindgen = "=0.2.118"
 [features]
 default = []
 web = ["dioxus/web"]
-server = ["dioxus/server"]
+server = ["dioxus/server", "dep:serde_json"]
 
 # The release profile applies to BOTH the wasm client and the native server, so
 # keep it server-friendly (default opt-level = 3 for throughput). dx runs
