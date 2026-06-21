@@ -182,13 +182,14 @@ the choice.
 - **Geolocation indoors is fuzzy (~15–50 m) and gives no floor.** The UI always
   renders an *accuracy circle*, never a precise dot, and the floor is selected
   manually. We don't overpromise precision in copy.
-- **SVG-in-VDOM has a node-count ceiling on low-end phones** (exactly the devices a
+- ⬜ **SVG-in-VDOM has a node-count ceiling on low-end phones** (exactly the devices a
   crowded venue brings). The cheap mitigations ship from day one — render **only the
-  active level**, and project/round geometry on import — and they're enough on
-  desktop. The heavier ones (viewport culling, further geometry simplification) are
-  held back as **measurement-driven**: add them only if a real mid-range phone
-  actually stutters on the traced venue (see [Biggest open risk](#biggest-open-risk)).
-  This is still the project's main performance risk.
+  active level** (its outline, section washes, unit polygons and fixtures), and
+  project/round geometry on import — and they're enough on desktop. The heavier ones
+  (viewport culling, further geometry simplification) are held back as
+  **measurement-driven**: add them only if a real mid-range phone actually stutters on
+  the traced venue (see [Biggest open risk](#biggest-open-risk)). This is still the
+  project's main performance risk.
 - **Room binding is manual, per event.** Accepted as the only reliable approach;
   it's one-time organizer setup.
 
@@ -218,11 +219,12 @@ chaosnav/
     └── vm-smoke-test.nix # boots a VM and probes the HTTP endpoints
 ```
 
-The importer ([`src/imdf.rs`](src/imdf.rs)) runs only on the server: it parses the
-embedded GeoJSON, projects every coordinate into a local equirectangular
-meter-space, and pre-builds each unit's SVG `path` — so the WASM client ships no
-GeoJSON parser and does no geo math. The client plots the live Geolocation fix
-into the same meter-space using the projection parameters sent with the venue.
+⬜ The importer ([`src/imdf.rs`](src/imdf.rs)) runs only on the server: it parses the
+GeoJSON, projects every coordinate into a local equirectangular meter-space, and
+pre-builds the SVG `path` for each level outline, unit, section and fixture (plus the
+projected marker points) — so the WASM client ships no GeoJSON parser and does no geo
+math. The client plots the live Geolocation fix into the same meter-space using the
+projection parameters sent with the venue.
 
 It is a **single-crate Dioxus fullstack** app (the recommended 0.7 layout): one crate
 compiles to a `web` client (WASM) and a `server` (Axum). Platform code is gated behind
@@ -320,21 +322,100 @@ specifics (env-driven config, runtime IMDF loading, the frab feed, nginx/ACME).
 > importer at a live frab feed, the talk/speaker search index, and the nginx/ACME
 > production deploy — plus hardening `imdf.rs` for IMDF the Apple sample never exercises.
 
-### Map data — trace it ourselves
+### Map data — trace it ourselves ⬜
 
 - The venue almost certainly has no published IMDF, so we **trace it ourselves from
   the floor plan**, **georeferenced** in real WGS84 (this is what keeps the
   you-are-here dot anchored — a non-georeferenced schematic would break it).
 - Toolchain: **QGIS** to georeference the floor-plan raster and digitize features,
   **Apple's IMDF Sandbox** to validate the archive.
-- Ingest stays **strict IMDF as the single path** (preserving the standards bet and
-  the renderer as-is), so we **harden `imdf.rs`** for real-world variety the Apple
-  sample never exercised: `MultiPolygon` geometry, missing `display_point` (fall back
-  to a computed centroid), a broader category set, and tolerance for malformed input.
-- **Map scope is "essential"** to bound the volunteer tracing effort: level outlines,
-  categorized unit polygons (room / hall / restroom / stairs / …), amenity points
-  (toilets, food, info, exits, first-aid), and room-name labels. Doors/openings,
-  fixtures, and sections are **out** for v1.
+- ⬜ Ingest stays **strict IMDF as the single path** (preserving the standards bet), so
+  we **harden `imdf.rs`** for real-world variety the Apple sample never exercised:
+  `MultiPolygon` geometry, missing `display_point` (fall back to a computed centroid),
+  a broader category set, and tolerance for malformed input. The geometry/category
+  half of this is shared with — and tracked under — [IMDF feature coverage & semantic
+  display](#imdf-feature-coverage-and-semantic-display).
+- ⬜ **Map scope is "essential"** to bound the volunteer tracing effort: level outlines,
+  categorized unit polygons (room / restroom / stairs / …), amenity points (toilets,
+  food, info, exits, first-aid), room-name labels — and now **sections** (assemblies /
+  villages) and **fixtures** (stages), which the renderer learns to draw in [IMDF
+  feature coverage & semantic display](#imdf-feature-coverage-and-semantic-display).
+  **Doors/openings and details stay out** (units are filled with no walls and routing
+  is cut, so doors cut nothing; details are ornament).
+
+### IMDF feature coverage and semantic display ⬜
+
+⬜ Today the renderer draws only **unit polygons** plus **amenity/occupant markers** and
+ignores the rest of the IMDF feature set — so rooms float on a flat background, the
+~70-value unit-category enum collapses to a handful of fills, and amenities are bare
+colored dots. This phase **broadens rendering to the structural and zoning layers** and
+makes the displayed map **semantically correct** — driven by what an attendee navigates
+by, not the airport-shaped spec. (Deliberately out of scope at the end.)
+
+- **Test data — "Dinoseum-as-CCC".** Most of these layers aren't in the Apple sample, so
+  we author an **enriched fixture**: the real San Jose geometry *as if it were hosting a
+  Congress* — assemblies/villages as `section`s, stages as `fixture`s, a `MultiPolygon`
+  unit, richer amenities — **validated through Apple's IMDF Sandbox** before vendoring.
+  It becomes the dev bed, the regression fixture, and a better demo than an empty
+  convention center.
+- **Model — typed layers, raw semantics.** `model.rs` gains explicit per-`Level` fields —
+  `outline`, `sections: Vec<Section>`, `fixtures: Vec<Fixture>` — beside the existing
+  `units`/`labels`. The raw IMDF `category`/`restriction` strings stay on the features
+  **verbatim**; the visual *buckets* are a pure presentation function (where `unit_class`
+  already lives), so search and binding keep operating on real categories.
+- **Render stack** (back to front): level outline (floor slab) ‹ section washes ‹ unit
+  polygons ‹ fixtures ‹ markers (glyphs) ‹ labels ‹ you-are-here dot.
+- **Structural outlines.** Parse `level` geometry into `Level.outline` and draw it as the
+  floor slab beneath everything. The venue `bbox` — what **Fit** frames and the pan/zoom
+  **clamp** anchors to — becomes `union(all level outlines, all units)`, so Fit frames the
+  *true* floor and nothing drawn can sit outside the pannable region (honoring the
+  "always venue under you" contract). **Prerequisite: `MultiPolygon` support** — outlines
+  and sections are routinely MultiPolygon, and the current path builder bails on anything
+  but a plain `Polygon`.
+- **Unit categories — functional buckets.** Map the ~70-value enum into **~6-8 buckets**
+  at the view layer — public room, circulation, vertical (stairs/elevator/escalator/ramp),
+  restroom, food, back-of-house, void/structure, outdoor — with `restriction`
+  (`employeesonly`/…) as an **orthogonal muted/hatched modifier** on any bucket.
+  Presentation-only; the model keeps the raw category.
+- **Amenities & kiosks — glyph markers.** Replace color-only dots with a **bespoke ~25
+  inline-SVG `<symbol>` set** (`<defs>`/`<use>`), `currentColor`-themeable, one per
+  attendee-relevant kind (restroom, elevator, escalator, ATM, food, water, info,
+  first-aid, exit, wifi, smoking, parking, kiosk…), with a **generic-dot fallback** so the
+  set lands incrementally. **Kiosks** flow through the same marker pipeline
+  (`kind='kiosk.*'`; a polygon kiosk reduces to a centroid marker), as does any
+  polygon-geometry amenity. **Occupants/exhibits keep text labels** — a business name
+  isn't a glyph.
+- **Sections — zones.** The headline CCC layer: assemblies/villages drawn as a
+  **translucent tinted wash beneath the units** (overlaps blend) with a floating zone
+  label. Sections **enter the search index** ("find the Rust assembly"); the **label is
+  the click target** (the wash stays non-interactive, so room selection underneath is
+  untouched) and selecting one **flies to and frames the whole zone**. Each `Section`
+  carries its own bbox; colors come from a fixed palette by stable hash (IMDF sections
+  carry no color).
+- **Fixtures — role-split.** Bucketed from `category` like units: `stage` → accent fill,
+  **named, searchable, label-click fly/frame** (a stage is a real destination);
+  `wall`/`obstruction` → solid/hatched, inert, drawn above units;
+  `furniture`/`vegetation`/`water`/`desk` → muted, inert. `Fixture` carries
+  `name`/`centroid`/`extent` for the stage case.
+
+**Build order** (dependency-sorted):
+
+1. **Importer hardening** — `MultiPolygon` + centroid fallback for missing
+   `display_point`. Unblocks every geometric layer below.
+2. **The enriched fixture** — author + Sandbox-validate + vendor the Dinoseum-CCC archive;
+   make it the dev default.
+3. **Structural outlines** + `bbox = union(outlines, units)` (touches the viewport
+   clamp/Fit math).
+4. **Unit category buckets + `restriction` modifier** (pure CSS/view).
+5. **Amenity/kiosk glyph markers** — dot fallback first, glyphs added incrementally.
+6. **Sections** — `Section` type, parse, wash + label, search index, label-click fly/frame.
+7. **Fixtures** — `Fixture` type, parse, role-split render, stage interactivity.
+
+**Out of scope for this phase:** `opening`s/doors (filled units have no walls and routing
+is cut, so doors cut nothing), `detail`s (ornament), `geofence`, `address`, and the
+`accessibility` field (a positioning/routing concern we don't surface). The separate
+`building`/`venue` envelopes are skipped as redundant for a single-venue event —
+per-level outlines suffice.
 
 ### Live layer — frab → Turso → now/next
 
@@ -464,3 +545,13 @@ Convention Center — distributed under the MIT license (© 2019 Apple Inc.). Se
 [`data/imdf/LICENSE.txt`](data/imdf/LICENSE.txt). It is a complete IMDF archive
 (venue, building, 4 levels, 289 units, amenities, occupants, anchors) and stands in
 for an organizer-supplied bundle until the upload path exists.
+
+⬜ A hand-authored **enriched variant** — the same geometry as if the venue were hosting
+a Congress, with `section`s, `fixture`s and richer amenities — is planned as the dev /
+regression fixture and demo venue (see [IMDF feature coverage & semantic
+display](#imdf-feature-coverage-and-semantic-display)).
+
+---
+
+**⬜ — planned.** A ⬜ on a heading or paragraph marks content that describes work not yet
+(fully) implemented. Remove the marker once everything in that paragraph is built.
