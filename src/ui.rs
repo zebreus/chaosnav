@@ -8,6 +8,7 @@
 //! rebuild the ~290 polygon nodes of the active floor.
 
 use dioxus::html::geometry::WheelDelta;
+use dioxus::html::{Modifiers, ModifiersInteraction};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 
@@ -164,7 +165,15 @@ pub fn MapView() -> Element {
                                 if dy == 0.0 {
                                     return;
                                 }
-                                let f = (dy * 0.0016).exp().clamp(0.5, 2.0);
+                                // A trackpad pinch arrives as ctrl+wheel with much smaller
+                                // deltas than a two-finger scroll, so it gets its own, higher
+                                // sensitivity (6x) to feel normal; plain scroll stays gentle.
+                                let k = if evt.modifiers().contains(Modifiers::CONTROL) {
+                                    0.0096
+                                } else {
+                                    0.0016
+                                };
+                                let f = (dy * k).exp().clamp(0.5, 2.0);
                                 view.set(Some([
                                     ux - (ux - cur[0]) * f,
                                     uy - (uy - cur[1]) * f,
