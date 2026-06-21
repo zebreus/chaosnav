@@ -21,6 +21,19 @@ use crate::viewport::{clamp_view, fit_aspect, fly, pretty_cat, unit_class, view_
 /// The venue resource, shared with the map layer through context.
 pub type VenueRes = Resource<ServerFnResult<Venue>>;
 
+/// Clear a status message after a few seconds so it reads as a transient toast —
+/// but only if nothing newer has replaced it in the meantime.
+fn dismiss_toast(mut msg: Signal<String>) {
+    let current = msg.peek().clone();
+    spawn(async move {
+        let mut ev = document::eval("setTimeout(() => dioxus.send(0), 3000)");
+        let _ = ev.recv::<f64>().await;
+        if *msg.peek() == current {
+            msg.set(String::new());
+        }
+    });
+}
+
 #[component]
 pub fn MapView() -> Element {
     let venue: VenueRes = use_resource(get_venue);
@@ -49,6 +62,8 @@ pub fn MapView() -> Element {
     // Schedule rooms resolved to unit ids, highlighted live on the map.
     let mut live = use_signal(HashSet::<String>::new);
     let mut inited = use_signal(|| false);
+    // Whether the schedule drawer is open.
+    let mut drawer = use_signal(|| false);
 
     // Once the venue loads, default to the ground floor (ordinal 0) and resolve
     // the schedule's room strings to unit ids for the live overlay.
@@ -89,10 +104,38 @@ pub fn MapView() -> Element {
     let live_ids = live.read().clone();
 
     rsx! {
-        header { class: "topbar",
-            h1 { "chaosnav" }
-            span { class: "tagline",
-                if let Some(v) = v { "{v.name}" } else { "live, located event map" }
+        header { class: "appbar",
+            div { class: "brand",
+                h1 { "chaosnav" }
+                if let Some(lvl) = active_level {
+                    span { class: "floorname", "{lvl.name}" }
+                }
+            }
+            div { class: "searchwrap",
+                input {
+                    class: "search",
+                    r#type: "search",
+                    placeholder: "Search rooms, restrooms, shops…",
+                    value: "{query}",
+                    oninput: move |e| query.set(e.value()),
+                }
+                if let Some(v) = v {
+                    if !query().trim().is_empty() {
+                        ul { class: "results",
+                            for item in search(v, &query()).into_iter().take(12) {
+                                li {
+                                    class: "result",
+                                    onclick: move |_| fly(active, highlight, query, view, item.level, item.id.clone(), item.centroid, item.extent),
+                                    span { class: "result-name", "{item.label}" }
+                                    span { class: "result-kind", "{item.sub}" }
+                                }
+                            }
+                            if search(v, &query()).is_empty() {
+                                li { class: "result empty", "no matches" }
+                            }
+                        }
+                    }
+                }
             }
         }
         main { class: "layout",
@@ -237,140 +280,142 @@ pub fn MapView() -> Element {
                             }
                         }
                     }
-                    div { class: "map-controls",
+                    // ---- Floor switcher (bottom-left, codes only) ---------
+                    div { class: "floors",
+                        for (i, lvl) in v.unwrap().levels.iter().enumerate().rev() {
+                            button {
+                                class: if i == active() { "floor-btn on" } else { "floor-btn" },
+                                title: "{lvl.name}",
+                                onclick: move |_| { active.set(i); highlight.set(None); },
+                                "{lvl.short_name}"
+                            }
+                        }
+                    }
+                    // ---- Locate + demo + zoom (bottom-right rail) ---------
+                    div { class: "rail",
                         button {
+                            class: "ctl",
+                            title: "Locate me",
+                            onclick: move |_| async move {
+                                geo_msg.set("locating…".into());
+                                match locate().await {
+                                    Some((lng, lat, acc)) => {
+                                        if let Some(Ok(v)) = venue.read().as_ref() {
+                                            let p = v.projection.project(lng, lat);
+                                            location.set(Some(p));
+                                            accuracy.set(acc);
+                                            view.set(Some([p[0] - 40.0, p[1] - 40.0, 80.0, 80.0]));
+                                            geo_msg.set(format!("located · ±{:.0} m", acc));
+                                        }
+                                    }
+                                    None => geo_msg.set("location unavailable".into()),
+                                }
+                                dismiss_toast(geo_msg);
+                            },
+                            "📍"
+                        }
+                        button {
+                            class: "ctl",
+                            title: "Demo location",
+                            // The sample venue is in San Jose; a browser elsewhere
+                            // won't geolocate onto it, so drop a dot at its centre.
+                            onclick: move |_| {
+                                location.set(Some([0.0, 0.0]));
+                                accuracy.set(22.0);
+                                view.set(Some([-45.0, -45.0, 90.0, 90.0]));
+                                geo_msg.set("demo location · venue centre".into());
+                                dismiss_toast(geo_msg);
+                            },
+                            "🧪"
+                        }
+                        button {
+                            class: "ctl",
+                            title: "Zoom in",
                             onclick: move |_| {
                                 if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, aspect, 0.7) }
                             },
                             "+"
                         }
                         button {
+                            class: "ctl",
+                            title: "Zoom out",
                             onclick: move |_| {
                                 if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, aspect, 1.4) }
                             },
                             "−"
                         }
                         button {
+                            class: "ctl",
+                            title: "Fit venue",
                             onclick: move |_| { view.set(None); highlight.set(None); },
                             "Fit"
                         }
                     }
+                    // ---- Schedule trigger (top-right) + live badge --------
+                    button {
+                        class: "sched-trigger",
+                        title: "Schedule",
+                        onclick: move |_| drawer.set(true),
+                        "📅"
+                        if !live_ids.is_empty() {
+                            span { class: "live-badge" }
+                        }
+                    }
+                    // ---- Geolocation status toast -------------------------
+                    if !geo_msg().is_empty() {
+                        div { class: "toast", "{geo_msg}" }
+                    }
                 } else {
                     p { class: "map-placeholder", "importing venue…" }
                 }
-            }
 
-            aside { class: "sidebar",
-                // ---- Search -----------------------------------------------
-                input {
-                    class: "search",
-                    r#type: "search",
-                    placeholder: "Search rooms, restrooms, shops…",
-                    value: "{query}",
-                    oninput: move |e| query.set(e.value()),
-                }
-                if let Some(v) = v {
-                    if !query().trim().is_empty() {
-                        ul { class: "results",
-                            for item in search(v, &query()).into_iter().take(12) {
-                                li {
-                                    class: "result",
-                                    onclick: move |_| fly(active, highlight, query, view, item.level, item.id.clone(), item.centroid, item.extent),
-                                    span { class: "result-name", "{item.label}" }
-                                    span { class: "result-kind", "{item.sub}" }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // ---- Floors -----------------------------------------------
-                if let Some(v) = v {
-                    div { class: "levels",
-                        for (i, lvl) in v.levels.iter().enumerate().rev() {
+                // ---- Schedule drawer (slides in from the right) -----------
+                if drawer() {
+                    div { class: "scrim", onclick: move |_| drawer.set(false) }
+                    aside { class: "drawer",
+                        div { class: "drawer-head",
+                            h2 { "Now" }
                             button {
-                                class: if i == active() { "level on" } else { "level" },
-                                onclick: move |_| { active.set(i); highlight.set(None); },
-                                span { class: "level-short", "{lvl.short_name}" }
-                                span { class: "level-name", "{lvl.name}" }
+                                class: "drawer-close",
+                                title: "Close",
+                                onclick: move |_| drawer.set(false),
+                                "✕"
                             }
                         }
-                    }
-                }
-
-                // ---- You-are-here -----------------------------------------
-                div { class: "locate",
-                    button {
-                        class: "locate-btn",
-                        onclick: move |_| async move {
-                            geo_msg.set("locating…".into());
-                            match locate().await {
-                                Some((lng, lat, acc)) => {
-                                    if let Some(Ok(v)) = venue.read().as_ref() {
-                                        location.set(Some(v.projection.project(lng, lat)));
-                                        accuracy.set(acc);
-                                        let p = v.projection.project(lng, lat);
-                                        view.set(Some([p[0] - 40.0, p[1] - 40.0, 80.0, 80.0]));
-                                        geo_msg.set(format!("located · ±{:.0} m", acc));
-                                    }
-                                }
-                                None => geo_msg.set("location unavailable".into()),
-                            }
-                        },
-                        "📍 Locate me"
-                    }
-                    button {
-                        class: "locate-btn ghost",
-                        // Demo: drop the dot at the venue centre (the real building
-                        // is in San Jose; a browser elsewhere won't geolocate onto it).
-                        onclick: move |_| {
-                            location.set(Some([0.0, 0.0]));
-                            accuracy.set(22.0);
-                            view.set(Some([-45.0, -45.0, 90.0, 90.0]));
-                            geo_msg.set("demo location · venue centre".into());
-                        },
-                        "Demo location"
-                    }
-                    if !geo_msg().is_empty() {
-                        p { class: "geo-msg", "{geo_msg}" }
-                    }
-                }
-
-                // ---- Live schedule ----------------------------------------
-                div { class: "live",
-                    h2 { "Now" }
-                    match (v, &*schedule.read()) {
-                        (Some(v), Some(Ok(entries))) => rsx! {
-                            ul { class: "agenda",
-                                for entry in entries.iter() {
-                                    {
-                                        let hit = find_unit(v, &entry.room)
-                                            .map(|(li, u)| (li, u.id.clone(), u.centroid, u.extent));
-                                        rsx! {
-                                            li {
-                                                class: "agenda-item",
-                                                onclick: move |_| {
-                                                    if let Some((li, id, c, ext)) = hit.clone() {
-                                                        fly(active, highlight, query, view, li, id, c, ext);
-                                                    }
-                                                },
-                                                div { class: "agenda-when", "{entry.time}" }
-                                                div { class: "agenda-main",
-                                                    strong { "{entry.title}" }
-                                                    span { class: "agenda-meta",
-                                                        "{entry.room} · {entry.speaker}"
+                        match (v, &*schedule.read()) {
+                            (Some(v), Some(Ok(entries))) => rsx! {
+                                ul { class: "agenda",
+                                    for entry in entries.iter() {
+                                        {
+                                            let hit = find_unit(v, &entry.room)
+                                                .map(|(li, u)| (li, u.id.clone(), u.centroid, u.extent));
+                                            rsx! {
+                                                li {
+                                                    class: "agenda-item",
+                                                    onclick: move |_| {
+                                                        if let Some((li, id, c, ext)) = hit.clone() {
+                                                            fly(active, highlight, query, view, li, id, c, ext);
+                                                        }
+                                                        drawer.set(false);
+                                                    },
+                                                    div { class: "agenda-when", "{entry.time}" }
+                                                    div { class: "agenda-main",
+                                                        strong { "{entry.title}" }
+                                                        span { class: "agenda-meta",
+                                                            "{entry.room} · {entry.speaker}"
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        },
-                        (_, Some(Err(_))) => rsx! {
-                            p { class: "stale", "couldn't reach the server — retrying" }
-                        },
-                        _ => rsx! { p { class: "muted", "loading…" } },
+                            },
+                            (_, Some(Err(_))) => rsx! {
+                                p { class: "stale", "couldn't reach the server — retrying" }
+                            },
+                            _ => rsx! { p { class: "muted", "loading…" } },
+                        }
                     }
                 }
             }

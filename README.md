@@ -77,14 +77,12 @@ How the map should feel to control — a behavioural contract, not an aspiration
   its limits, and never strands you away from the building — with grab/grabbing cursor
   feedback making it obvious the surface is draggable.
 
-## Planned: map-first layout (no sidebar)
+## Map-first layout (no sidebar)
 
-The current build packs search, the floor switcher, the locate buttons and the live
-schedule into a fixed **19 rem sidebar** beside the map. That's fine on a desktop but
-unwieldy on a phone, where it permanently eats half the screen. The plan is to drop the
-sidebar entirely and go **map-first**: a full-bleed map with its controls floating as
-overlays — one design for every screen size, and *less* UI code than the split layout
-it replaces.
+There is no sidebar. The map is **full-bleed** and its controls float as overlays —
+one design for every screen size. (Earlier builds packed search, the floor switcher,
+the locate buttons and the schedule into a fixed 19 rem sidebar, which ate half a
+phone screen; that's gone.)
 
 - **Top app-bar.** A slim bar holds the **search field** (always visible). On wider
   screens it also shows `chaosnav · <current floor>` on the left; on a phone that title
@@ -108,9 +106,8 @@ it replaces.
   **green highlight on the map** at all times, and the trigger badge signals there's
   something on.
 
-This is a **presentation-only** change — `ui.rs` (the `MapView` shell) and `main.css`
-(the layout). The data model, server functions, geolocation, search and viewport math
-are untouched.
+It's a **presentation-only** layer — `ui.rs` (the `MapView` shell) and `main.css`. The
+data model, server functions, geolocation, search and viewport math are untouched.
 
 ## How it works
 
@@ -320,7 +317,7 @@ specifics (env-driven config, runtime IMDF loading, the frab feed, nginx/ACME).
   covers whatever backend the orga runs. It must be **failure-tolerant**: if the feed
   is down, keep serving the last good snapshot and mark it stale.
 - Surface **"Now & Next" per room only**: each bound room shows its current/next
-  session, plus a "happening now" list in the [schedule drawer](#planned-map-first-layout-no-sidebar).
+  session, plus a "happening now" list in the [schedule drawer](#map-first-layout-no-sidebar).
   **Search stays rooms + amenities** for now
   (no talk/speaker index yet). Clients **poll a cached snapshot (~60 s)** that carries
   a `generated_at` timestamp for the stale badge.
