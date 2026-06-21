@@ -14,23 +14,54 @@ use crate::model::{Label, Level, Projection, Unit, Venue};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::sync::OnceLock;
 
-/// The parsed venue, cached after the first request (parsing is pure and the
-/// embedded archive never changes).
-pub fn venue() -> Venue {
-    static CACHE: OnceLock<Venue> = OnceLock::new();
-    CACHE.get_or_init(parse_venue).clone()
+/// The six IMDF GeoJSON layers chaosnav renders, as raw strings. Parsing is
+/// decoupled from *where* the bytes came from so the same parser serves both the
+/// embedded sample and a runtime-loaded venue (the admin "Reload map" path).
+pub struct Sources {
+    pub venue: String,
+    pub level: String,
+    pub unit: String,
+    pub amenity: String,
+    pub occupant: String,
+    pub anchor: String,
 }
 
-// The IMDF archive, embedded into the server binary at compile time. It is NOT
-// referenced through `asset!`, so it is never shipped to the web client.
+// The vendored Apple "Dinoseum" archive, embedded into the server binary at
+// compile time. It is NOT referenced through `asset!`, so it is never shipped to
+// the web client — and it is the built-in default venue when nothing is configured.
 const VENUE: &str = include_str!("../data/imdf/venue.geojson");
 const LEVEL: &str = include_str!("../data/imdf/level.geojson");
 const UNIT: &str = include_str!("../data/imdf/unit.geojson");
 const AMENITY: &str = include_str!("../data/imdf/amenity.geojson");
 const OCCUPANT: &str = include_str!("../data/imdf/occupant.geojson");
 const ANCHOR: &str = include_str!("../data/imdf/anchor.geojson");
+
+/// The embedded sample as [`Sources`].
+pub fn embedded() -> Sources {
+    Sources {
+        venue: VENUE.into(),
+        level: LEVEL.into(),
+        unit: UNIT.into(),
+        amenity: AMENITY.into(),
+        occupant: OCCUPANT.into(),
+        anchor: ANCHOR.into(),
+    }
+}
+
+/// Load an IMDF archive from a directory of `<layer>.geojson` files (the venue
+/// authored in QGIS, dropped on the server and pointed at via `CHAOSNAV_IMDF`).
+pub fn from_dir(dir: &str) -> std::io::Result<Sources> {
+    let read = |name: &str| std::fs::read_to_string(format!("{dir}/{name}.geojson"));
+    Ok(Sources {
+        venue: read("venue")?,
+        level: read("level")?,
+        unit: read("unit")?,
+        amenity: read("amenity")?,
+        occupant: read("occupant")?,
+        anchor: read("anchor")?,
+    })
+}
 
 const R: f64 = 6_378_137.0; // WGS84 mean radius, meters
 const D2R: f64 = std::f64::consts::PI / 180.0;
@@ -53,9 +84,9 @@ fn point(v: &Value) -> Option<(f64, f64)> {
     Some((c.first()?.as_f64()?, c.get(1)?.as_f64()?))
 }
 
-/// Parse the embedded IMDF archive into a render-ready [`Venue`].
-pub fn parse_venue() -> Venue {
-    let venue_feats = features(VENUE);
+/// Parse an IMDF archive into a render-ready [`Venue`].
+pub fn parse(s: &Sources) -> Venue {
+    let venue_feats = features(&s.venue);
     let vprops = venue_feats.first().map(|f| f["properties"].clone());
     let name = vprops
         .as_ref()
@@ -78,7 +109,7 @@ pub fn parse_venue() -> Venue {
     let mut bbox = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
 
     // --- Levels (sorted bottom to top) ---------------------------------------
-    let mut levels: Vec<Level> = features(LEVEL)
+    let mut levels: Vec<Level> = features(&s.level)
         .iter()
         .map(|f| Level {
             id: f["id"].as_str().unwrap_or_default().to_string(),
@@ -96,7 +127,7 @@ pub fn parse_venue() -> Venue {
     // --- Units ---------------------------------------------------------------
     // Also index unit → level so amenities/occupants can find their floor.
     let mut unit_level: HashMap<String, String> = HashMap::new();
-    for f in features(UNIT) {
+    for f in features(&s.unit) {
         let props = &f["properties"];
         let level_id = props["level_id"].as_str().unwrap_or_default().to_string();
         let uid = f["id"].as_str().unwrap_or_default().to_string();
@@ -126,7 +157,7 @@ pub fn parse_venue() -> Venue {
     // --- Anchors (point → unit) ---------------------------------------------
     let mut anchor_unit: HashMap<String, String> = HashMap::new();
     let mut anchor_pos: HashMap<String, (f64, f64)> = HashMap::new();
-    for f in features(ANCHOR) {
+    for f in features(&s.anchor) {
         let aid = f["id"].as_str().unwrap_or_default().to_string();
         if let Some(u) = f["properties"]["unit_id"].as_str() {
             anchor_unit.insert(aid.clone(), u.to_string());
@@ -143,7 +174,7 @@ pub fn parse_venue() -> Venue {
     };
 
     // --- Amenities (restrooms, elevators, exhibits, …) -----------------------
-    for f in features(AMENITY) {
+    for f in features(&s.amenity) {
         let props = &f["properties"];
         let Some((x, y)) = point(&f["geometry"]) else { continue };
         let unit = props["unit_ids"]
@@ -158,7 +189,7 @@ pub fn parse_venue() -> Venue {
     }
 
     // --- Occupants (businesses: Jurassic Table, Dinoshop) --------------------
-    for f in features(OCCUPANT) {
+    for f in features(&s.occupant) {
         let props = &f["properties"];
         let anchor = props["anchor_id"].as_str().unwrap_or_default();
         let Some(unit) = anchor_unit.get(anchor) else { continue };

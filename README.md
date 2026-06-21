@@ -15,17 +15,20 @@ live schedule data instead.
 > no WiFi-scan positioning. It's a *live, searchable, located map* — closer to a
 > smart venue directory than to c3nav.
 
-> **Status: working tracer bullet.** MVP slices 1–4 are implemented and run
-> against a *real* building — Apple's MIT-licensed **"Dinoseum"** IMDF sample
-> (the San Jose McEnery Convention Center, 4 levels, 289 units), vendored under
-> [`data/imdf/`](data/imdf/). Today the app **imports the IMDF, projects it, and
-> renders the active level as SVG**; lets you **switch floors**, **search** rooms /
-> restrooms / shops and **fly to** them across floors, shows a **you-are-here dot +
-> accuracy circle** (browser Geolocation, with a demo fallback), and overlays a
-> **live schedule bound to real rooms**. Still on the [plan](#mvp-build-order-tracer-bullet-slices):
-> Turso persistence, a real schedule importer, the admin binding UI, and the
-> service-worker offline layer (slices 4b–6). The schedule is currently a stubbed
-> server function bound to real room IDs.
+> **Status: all six MVP slices shipped.** It runs against a *real* building —
+> Apple's MIT-licensed **"Dinoseum"** IMDF sample (the San Jose McEnery Convention
+> Center, 4 levels, 289 units), vendored under [`data/imdf/`](data/imdf/). The app
+> **imports the IMDF, projects it, and renders the active level as SVG**; lets you
+> **switch floors**, **search** rooms / restrooms / shops and **fly to** them across
+> floors, and shows a **you-are-here dot + accuracy circle** (browser Geolocation,
+> with a demo fallback). A **frab schedule importer** writes a cached snapshot to
+> **embedded Turso** and re-polls in the background; the snapshot's rooms are
+> resolved to map units through an **admin binding console** (`/admin`), overlaid
+> **live** on the map with a **stale badge** when the feed is down. A **service
+> worker** makes the map installable and available offline. With no feed configured
+> it serves a built-in sample agenda, so a bare `CHAOSNAV_IMDF` deploy just works.
+> Still ahead (see the [roadmap](#roadmap-to-the-first-real-event)): a self-traced
+> venue, a real frab feed, and the nginx/ACME deploy for the first live event.
 
 ## Core value (the whole product)
 
@@ -195,15 +198,18 @@ the choice.
 chaosnav/
 ├── Cargo.toml            # single-crate Dioxus 0.7 fullstack app (web + server features)
 ├── src/
-│   ├── main.rs           # entry point, router, App shell, module wiring
+│   ├── main.rs           # entry point, router, App shell + root-scoped sw.js/manifest
 │   ├── ui.rs             # the map view + memoized per-floor polygon layer
 │   ├── viewport.rs       # pure viewBox/zoom/fly + unit-class helpers (no rsx, no I/O)
 │   ├── search.rs         # substring search over units + POI markers
 │   ├── geo.rs            # browser geolocation (web only)
-│   ├── api.rs            # #[get] server functions (the client/server boundary)
-│   ├── model.rs          # shared types (Venue/Level/Unit/Label) + the projection
-│   └── imdf.rs           # server-only IMDF importer (GeoJSON → projected SVG paths)
-├── assets/               # main.css, favicon (content-hashed by the asset! macro)
+│   ├── api.rs            # public #[get] server functions (venue + schedule snapshot)
+│   ├── admin.rs          # /admin console + its auth-gated server functions
+│   ├── model.rs          # shared types (Venue/Level/Unit/Label/Snapshot) + projection
+│   ├── imdf.rs           # server-only IMDF importer (GeoJSON → projected SVG paths)
+│   ├── db.rs             # server-only Turso persistence (settings/bindings/sessions)
+│   └── live.rs           # server-only runtime: venue state + frab schedule importer
+├── assets/               # main.css, favicon, sw.js + manifest (PWA offline layer)
 ├── data/imdf/            # vendored Apple "Dinoseum" IMDF sample (embedded via include_str!)
 ├── flake.nix             # fenix + crane; packages, devShell, NixOS module, VM test
 └── nix/
@@ -278,13 +284,24 @@ Deploy on NixOS via the flake's module:
 3. ✅ **Geolocation blue dot + accuracy circle** — core value #3. *Done: browser
    Geolocation via a JS eval, plotted through the venue projection, with a demo
    fallback (the sample venue is in San Jose).*
-4. 🟡 **Schedule importer → Turso → cached JSON → poll → overlay on rooms.** *The
-   overlay + room binding are done (live rooms highlighted, clickable); the importer
-   and Turso are still stubbed by a server function returning real room IDs.*
-5. ⬜ **Admin login + binding UI** — Turso-backed password session, a `/admin`
-   route, the room→unit dropdown binding list with name-match auto-seed, and a
-   validated "Reload map" swap. Replaces the hardcoded bindings.
-6. ⬜ **Service worker / PWA offline + stale badges** — hardens for the venue.
+4. ✅ **Schedule importer → Turso → cached JSON → poll → overlay on rooms.** *Done:
+   a failure-tolerant frab/pretalx `schedule.json` importer ([`live.rs`](src/live.rs))
+   resolves each room to a map unit via the bindings, publishes a cached snapshot
+   (persisted to Turso + held in memory) with a `generated_at` stamp, and a
+   background task re-polls every `poll_secs`. Clients poll the snapshot and show a
+   stale badge when it ages out; on a feed failure the last-good snapshot is kept.
+   Falls back to a built-in sample agenda when no feed is configured.*
+5. ✅ **Admin login + binding UI** — *Done: a `/admin` route gated by an
+   `ADMIN_SECRET` session cookie (Turso `sessions`, constant-time compare, checked
+   server-side per call). The binding screen lists every schedule room with a
+   per-floor `<optgroup>` dropdown of room-like units; bindings auto-seed by
+   normalized name match and a manual bind is sacred (survives re-import and map
+   reload). Content settings are editable live, with "Import now" and a validated
+   "Reload map" atomic swap.*
+6. ✅ **Service worker / PWA offline + stale badges** — *Done: a root-scoped service
+   worker ([`sw.js`](assets/sw.js)) caches the app shell + IMDF so the map and search
+   work offline (network-first for the live APIs, cache fallback), plus a web manifest
+   for install. The live layer shows a stale badge when the snapshot ages out.*
 
 ## Roadmap to the first real event
 
@@ -293,6 +310,15 @@ event**. That flips the priority order: the real-data path moves to the front an
 vendored Dinoseum sample is demoted to a dev fixture. The decisions below were
 resolved deliberately; they *refine* the design above where a real deployment forced
 specifics (env-driven config, runtime IMDF loading, the frab feed, nginx/ACME).
+
+> **What's already built (against the sample venue).** The backend the slices above
+> describe is implemented: env-reconciled content settings with a `source` of
+> env/default/admin, runtime IMDF loading + the validated "Reload map" swap, the
+> embedded-Turso store, the failure-tolerant frab importer with auto/manual bindings
+> that re-heal across re-imports, the admin console, and the PWA service worker. What
+> remains below is the **real-world** work: tracing an actual venue, pointing the
+> importer at a live frab feed, the talk/speaker search index, and the nginx/ACME
+> production deploy — plus hardening `imdf.rs` for IMDF the Apple sample never exercises.
 
 ### Map data — trace it ourselves
 

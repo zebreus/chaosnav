@@ -28,10 +28,23 @@ wasm-bindgen = "=0.2.118"
 # (Dioxus's `get_client_rect` is async, too late for the in-flight event).
 web-sys = { version = "=0.3.95", features = ["Window", "Document", "Element", "DomRect"], optional = true }
 
+# --- Server-only persistence + live importer ----------------------------------
+# Turso is the pure-Rust SQLite engine (no C; keeps the `nix build` self-contained
+# and cross-friendly). It backs the admin layer: settings, room↔unit bindings,
+# admin sessions, and the last-good schedule snapshot. Server feature only.
+turso = { version = "0.7.0-pre.10", optional = true }
+# reqwest (rustls) fetches the external frab schedule.json; gated to the server so
+# the wasm client never links it. tokio gives the importer its background timer.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"], optional = true }
+tokio = { version = "1", features = ["time", "rt", "macros", "net", "io-util"], optional = true }
+# A few random bytes for the admin session token (the secret itself is the defence;
+# see admin.rs). Tiny, OS-backed, server-only.
+getrandom = { version = "0.2", optional = true }
+
 [features]
 default = []
 web = ["dioxus/web", "dep:web-sys"]
-server = ["dioxus/server", "dep:serde_json"]
+server = ["dioxus/server", "dep:serde_json", "dep:turso", "dep:reqwest", "dep:tokio", "dep:getrandom"]
 
 # The release profile applies to BOTH the wasm client and the native server, so
 # keep it server-friendly (default opt-level = 3 for throughput). dx runs

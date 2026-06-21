@@ -1,0 +1,13 @@
+{
+  "name": "chaosnav — event map",
+  "short_name": "chaosnav",
+  "description": "A live, searchable, located indoor event map.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1116",
+  "theme_color": "#0e1116",
+  "icons": [
+    { "src": "/favicon.ico", "sizes": "48x48 32x32 16x16", "type": "image/x-icon" }
+  ]
+}

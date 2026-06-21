@@ -70,3 +70,30 @@ pub struct Label {
     pub kind: String,
     pub pos: [f64; 2],
 }
+
+/// One live schedule entry. The server resolves `room` (a free-form feed string)
+/// to a map feature via the admin bindings, so the client gets `unit_id` ready to
+/// highlight and fly to — no name-matching on the client.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleEntry {
+    /// Start time as `HH:MM` (event-local), used to pick the current/next session.
+    pub time: String,
+    pub title: String,
+    /// The schedule's own room string (what the organizer bound).
+    pub room: String,
+    pub speaker: String,
+    /// The bound IMDF unit id, if this room resolved to a map feature.
+    pub unit_id: Option<String>,
+}
+
+/// The live schedule snapshot the client polls. The importer writes it to Turso and
+/// caches it in memory; `generated_at` lets the client (and the offline service
+/// worker) show a *stale* badge when the data is older than the polling cadence.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub entries: Vec<ScheduleEntry>,
+    /// Unix-epoch milliseconds when this snapshot was last refreshed from source.
+    pub generated_at: u64,
+    /// The server's polling cadence, so the client can size its stale threshold.
+    pub poll_secs: u64,
+}

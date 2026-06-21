@@ -1,38 +1,21 @@
-//! Server functions — the client/server boundary.
+//! Public server functions — the attendee-facing client/server boundary.
 //!
-//! Each `#[get]` compiles to an Axum handler on the server and a fetch stub on
-//! the WASM client, so the same call site works on both targets.
+//! Each `#[get]` compiles to an Axum handler on the server and a fetch stub on the
+//! WASM client. Both read from [`crate::live`]'s shared state: the hot-swappable
+//! venue and the cached schedule [`Snapshot`] the importer keeps fresh.
 
-use crate::model::Venue;
+use crate::model::{Snapshot, Venue};
 use dioxus::prelude::*;
-use serde::{Deserialize, Serialize};
 
-/// Import and return the IMDF venue (parsed + projected on the server).
+/// The active venue (parsed + projected on the server, hot-swappable by the admin).
 #[get("/api/venue")]
 pub async fn get_venue() -> ServerFnResult<Venue> {
-    Ok(crate::imdf::venue())
+    Ok((*crate::live::state().await.venue()).clone())
 }
 
-/// One live schedule entry, bound to a map room by its name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ScheduleEntry {
-    pub time: String,
-    pub title: String,
-    pub room: String,
-    pub speaker: String,
-}
-
-/// Live schedule snapshot. In production this serves the importer's cached state
-/// (pretalx/frab → Turso → cached JSON, polled by clients). Stubbed here, but
-/// bound to *real* rooms in the venue so the overlay is exercised end to end.
+/// The live schedule snapshot: rooms already resolved to map units via the admin
+/// bindings, plus a `generated_at` stamp so the client can show a stale badge.
 #[get("/api/schedule")]
-pub async fn get_schedule() -> ServerFnResult<Vec<ScheduleEntry>> {
-    Ok(vec![
-        ScheduleEntry { time: "09:00".into(), title: "Opening Event".into(), room: "HALL 1".into(), speaker: "Orga".into() },
-        ScheduleEntry { time: "10:30".into(), title: "Keynote: Indoor Maps".into(), room: "HALL 2".into(), speaker: "A. Cartographer".into() },
-        ScheduleEntry { time: "12:00".into(), title: "Rust on the Web".into(), room: "112".into(), speaker: "F. Erris".into() },
-        ScheduleEntry { time: "13:30".into(), title: "Lightning Talks".into(), room: "113".into(), speaker: "Various".into() },
-        ScheduleEntry { time: "15:00".into(), title: "IMDF Deep Dive".into(), room: "114".into(), speaker: "S. Topo".into() },
-        ScheduleEntry { time: "16:30".into(), title: "Closing".into(), room: "HALL 3".into(), speaker: "Orga".into() },
-    ])
+pub async fn get_schedule() -> ServerFnResult<Snapshot> {
+    Ok((*crate::live::state().await.snapshot()).clone())
 }

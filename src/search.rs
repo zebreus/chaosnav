@@ -1,6 +1,6 @@
 //! Substring search over the venue's named units and POI markers (core value #1).
 
-use crate::model::{Unit, Venue};
+use crate::model::Venue;
 use crate::viewport::pretty_cat;
 
 /// One search hit: what to show in the result list and where to fly.
@@ -49,13 +49,4 @@ pub fn search(v: &Venue, q: &str) -> Vec<Hit> {
         }
     }
     hits
-}
-
-/// First unit (with its level index) whose name matches `room` exactly — used to
-/// bind a schedule room string to its map feature.
-pub fn find_unit<'a>(v: &'a Venue, room: &str) -> Option<(usize, &'a Unit)> {
-    v.levels
-        .iter()
-        .enumerate()
-        .find_map(|(i, l)| l.units.iter().find(|u| u.name.as_deref() == Some(room)).map(|u| (i, u)))
 }

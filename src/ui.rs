@@ -10,13 +10,36 @@
 use dioxus::html::geometry::WheelDelta;
 use dioxus::html::{Modifiers, ModifiersInteraction};
 use dioxus::prelude::*;
+use serde::Deserialize;
 use std::collections::HashSet;
+
+/// One wall-clock tick from the browser (see the `use_future` in [`MapView`]).
+#[derive(Deserialize)]
+struct Tick {
+    ms: f64,
+    hm: String,
+}
 
 use crate::api::{get_schedule, get_venue};
 use crate::geo::locate;
 use crate::model::Venue;
-use crate::search::{find_unit, search};
+use crate::search::search;
 use crate::viewport::{clamp_view, fit_aspect, fly, pretty_cat, unit_class, view_of, zoom, zoom_limits};
+
+/// Locate a unit by id anywhere in the venue: `(level index, centroid, extent)`,
+/// for flying to a schedule room the server already resolved to a unit.
+fn unit_loc(v: &Venue, id: &str) -> Option<(usize, [f64; 2], f64)> {
+    v.levels
+        .iter()
+        .enumerate()
+        .find_map(|(li, l)| l.units.iter().find(|u| u.id == id).map(|u| (li, u.centroid, u.extent)))
+}
+
+/// Index of the session that's on *now*: the latest entry whose `HH:MM` start is at
+/// or before the current local time. `None` before the first session of the day.
+fn current_session(times: &[String], now_hm: &str) -> Option<usize> {
+    times.iter().enumerate().rfind(|(_, t)| t.as_str() <= now_hm).map(|(i, _)| i)
+}
 
 /// The venue resource, shared with the map layer through context.
 pub type VenueRes = Resource<ServerFnResult<Venue>>;
@@ -86,6 +109,20 @@ pub fn MapView() -> Element {
     // Whether the search field is focused — the results dropdown only shows then,
     // so it dismisses when you click away instead of hanging over the map.
     let mut searchfocus = use_signal(|| false);
+    // A 1 Hz wall clock from the browser: epoch millis (for the stale check) and
+    // local `HH:MM` (for "what's on now"). Both 0/empty until the first tick.
+    let mut clock_ms = use_signal(|| 0u64);
+    let mut clock_hm = use_signal(String::new);
+    use_future(move || async move {
+        let mut ev = document::eval(
+            "const tick = () => dioxus.send({ms: Date.now(), hm: new Date().toTimeString().slice(0,5)});
+             tick(); setInterval(tick, 1000);",
+        );
+        while let Ok(t) = ev.recv::<Tick>().await {
+            clock_ms.set(t.ms as u64);
+            clock_hm.set(t.hm);
+        }
+    });
 
     // Once the venue loads, default to the ground floor (ordinal 0) and resolve
     // the schedule's room strings to unit ids for the live overlay.
@@ -97,11 +134,10 @@ pub fn MapView() -> Element {
             active.set(ground);
             inited.set(true);
         }
-        if let Some(Ok(entries)) = schedule.read().as_ref() {
-            let set: HashSet<String> = entries
-                .iter()
-                .filter_map(|e| find_unit(v, &e.room).map(|(_, u)| u.id.clone()))
-                .collect();
+        if let Some(Ok(snap)) = schedule.read().as_ref() {
+            // The server already resolved each room to a unit via the admin
+            // bindings; bound rooms stay highlighted on the map at all times.
+            let set: HashSet<String> = snap.entries.iter().filter_map(|e| e.unit_id.clone()).collect();
             live.set(set);
         }
     });
@@ -124,6 +160,24 @@ pub fn MapView() -> Element {
     let active_level = v.and_then(|v| v.levels.get(active()));
     let hl_id = highlight();
     let live_ids = live.read().clone();
+
+    // Schedule-derived state: which session is on now (drives the live badge and
+    // the drawer highlight), and whether the snapshot has gone stale (older than
+    // twice the server's poll cadence — e.g. the feed is down, or we're offline).
+    let sbind = schedule.read();
+    let snap = sbind.as_ref().and_then(|r| r.as_ref().ok());
+    let now_hm = clock_hm();
+    let cur_idx = snap.and_then(|s| {
+        let times: Vec<String> = s.entries.iter().map(|e| e.time.clone()).collect();
+        current_session(&times, &now_hm)
+    });
+    let stale = snap
+        .map(|s| {
+            let ms = clock_ms();
+            let threshold = (s.poll_secs.max(60) * 2 * 1000).max(120_000);
+            ms > 0 && s.generated_at > 0 && ms.saturating_sub(s.generated_at) > threshold
+        })
+        .unwrap_or(false);
 
     rsx! {
         header { class: "appbar",
@@ -391,10 +445,14 @@ pub fn MapView() -> Element {
                     // ---- Schedule trigger (top-right) + live badge --------
                     button {
                         class: "sched-trigger",
-                        title: "Schedule",
+                        title: if stale { "Schedule (offline — showing last update)" } else { "Schedule" },
                         onclick: move |_| drawer.set(true),
                         "📅"
-                        if !live_ids.is_empty() {
+                        // Green badge while a session is on now; amber when the
+                        // live data has gone stale (feed down or we're offline).
+                        if stale {
+                            span { class: "live-badge stale" }
+                        } else if cur_idx.is_some() {
                             span { class: "live-badge" }
                         }
                     }
@@ -411,7 +469,7 @@ pub fn MapView() -> Element {
                     div { class: "scrim", onclick: move |_| drawer.set(false) }
                     aside { class: "drawer",
                         div { class: "drawer-head",
-                            h2 { "Now" }
+                            h2 { "Schedule" }
                             button {
                                 class: "drawer-close",
                                 title: "Close",
@@ -419,23 +477,34 @@ pub fn MapView() -> Element {
                                 "✕"
                             }
                         }
-                        match (v, &*schedule.read()) {
-                            (Some(v), Some(Ok(entries))) => rsx! {
+                        if stale {
+                            p { class: "stale", "⚠ showing the last update — live data is offline" }
+                        }
+                        match (v, snap) {
+                            (Some(v), Some(s)) => rsx! {
                                 ul { class: "agenda",
-                                    for entry in entries.iter() {
+                                    for (i, entry) in s.entries.iter().enumerate() {
                                         {
-                                            let hit = find_unit(v, &entry.room)
-                                                .map(|(li, u)| (li, u.id.clone(), u.centroid, u.extent));
+                                            // The server resolved the room to a unit; fly there by id.
+                                            let hit = entry.unit_id.as_deref().and_then(|id| {
+                                                unit_loc(v, id).map(|(li, c, ext)| (li, id.to_string(), c, ext))
+                                            });
+                                            let on_now = cur_idx == Some(i);
                                             rsx! {
                                                 li {
-                                                    class: "agenda-item",
+                                                    class: if on_now { "agenda-item now" } else { "agenda-item" },
                                                     onclick: move |_| {
                                                         if let Some((li, id, c, ext)) = hit.clone() {
                                                             fly(active, highlight, query, view, li, id, c, ext);
                                                         }
                                                         drawer.set(false);
                                                     },
-                                                    div { class: "agenda-when", "{entry.time}" }
+                                                    div { class: "agenda-when",
+                                                        "{entry.time}"
+                                                        if on_now {
+                                                            span { class: "now-dot", title: "on now" }
+                                                        }
+                                                    }
                                                     div { class: "agenda-main",
                                                         strong { "{entry.title}" }
                                                         span { class: "agenda-meta",
@@ -448,10 +517,10 @@ pub fn MapView() -> Element {
                                     }
                                 }
                             },
-                            (_, Some(Err(_))) => rsx! {
-                                p { class: "stale", "couldn't reach the server — retrying" }
+                            _ => match &*schedule.read() {
+                                Some(Err(_)) => rsx! { p { class: "stale", "couldn't reach the server — retrying" } },
+                                _ => rsx! { p { class: "muted", "loading…" } },
                             },
-                            _ => rsx! { p { class: "muted", "loading…" } },
                         }
                     }
                 }

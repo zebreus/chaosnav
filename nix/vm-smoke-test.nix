@@ -35,8 +35,20 @@ self:
     assert asset, "index.html referenced no /assets/*.js bundle"
     server.succeed(f"curl -sf -o /dev/null http://127.0.0.1:8080{asset}")
 
-    # The live-content server function returns a JSON array. Assert the shape,
-    # not the stub contents, so this survives the importer replacing the stub.
-    server.succeed("curl -sf http://127.0.0.1:8080/api/schedule | grep -q '^\\['")
+    # The live-content server function returns the schedule snapshot object.
+    # Assert the shape (entries + the generated_at stamp the stale badge needs),
+    # not the contents, so this survives the feed replacing the built-in sample.
+    server.succeed("curl -sf http://127.0.0.1:8080/api/schedule | grep -q '\"entries\"'")
+    server.succeed("curl -sf http://127.0.0.1:8080/api/schedule | grep -q '\"generated_at\"'")
+
+    # PWA layer: the service worker and manifest are served at the site *root*
+    # (not under /assets/), so the worker's scope covers the whole origin.
+    server.succeed("curl -sf http://127.0.0.1:8080/sw.js | grep -q 'caches'")
+    server.succeed("curl -sf -o /dev/null http://127.0.0.1:8080/manifest.webmanifest")
+
+    # Admin layer: the console renders its gate, and the admin data endpoint is
+    # closed (returns null) without a session — auth is server-side, not routing.
+    server.succeed("curl -sf http://127.0.0.1:8080/admin | grep -qi '<html'")
+    server.succeed("curl -sf http://127.0.0.1:8080/api/admin/data | grep -q 'null'")
   '';
 }
