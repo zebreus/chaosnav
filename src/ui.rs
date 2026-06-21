@@ -64,6 +64,9 @@ pub fn MapView() -> Element {
     let mut inited = use_signal(|| false);
     // Whether the schedule drawer is open.
     let mut drawer = use_signal(|| false);
+    // Whether the search field is focused — the results dropdown only shows then,
+    // so it dismisses when you click away instead of hanging over the map.
+    let mut searchfocus = use_signal(|| false);
 
     // Once the venue loads, default to the ground floor (ordinal 0) and resolve
     // the schedule's room strings to unit ids for the live overlay.
@@ -118,10 +121,16 @@ pub fn MapView() -> Element {
                     placeholder: "Search rooms, restrooms, shops…",
                     value: "{query}",
                     oninput: move |e| query.set(e.value()),
+                    onfocus: move |_| searchfocus.set(true),
+                    onblur: move |_| searchfocus.set(false),
                 }
                 if let Some(v) = v {
-                    if !query().trim().is_empty() {
-                        ul { class: "results",
+                    if searchfocus() && !query().trim().is_empty() {
+                        ul {
+                            class: "results",
+                            // Keep the field focused when a result is clicked, so the
+                            // blur doesn't hide the list before the click registers.
+                            onmousedown: move |e| e.prevent_default(),
                             for item in search(v, &query()).into_iter().take(12) {
                                 li {
                                     class: "result",
