@@ -1,0 +1,330 @@
+//! The client view: the map frame ([`MapView`]) and the per-floor polygon layer
+//! ([`LevelLayer`]).
+//!
+//! `MapView` owns all interaction state (active floor, highlight, search text,
+//! pan/zoom viewBox, geolocation fix, the live-room set) and provides the venue
+//! [`Resource`] through context. `LevelLayer` is split out and memoized on `idx`
+//! so panning/zooming — which only changes the parent's viewBox — does not
+//! rebuild the ~290 polygon nodes of the active floor.
+
+use dioxus::prelude::*;
+use std::collections::HashSet;
+
+use crate::api::{get_schedule, get_venue};
+use crate::geo::locate;
+use crate::model::Venue;
+use crate::search::{find_unit, search};
+use crate::viewport::{fly, pretty_cat, unit_class, view_of, zoom};
+
+/// The venue resource, shared with the map layer through context.
+pub type VenueRes = Resource<ServerFnResult<Venue>>;
+
+#[component]
+pub fn MapView() -> Element {
+    let venue: VenueRes = use_resource(get_venue);
+    use_context_provider(|| venue);
+    let schedule = use_resource(get_schedule);
+
+    // Active floor (index into venue.levels), highlighted unit, search text.
+    let mut active = use_signal(|| 0usize);
+    let mut highlight = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    // Pan/zoom: `None` = fit whole venue; `Some([x,y,w,h])` = explicit viewBox.
+    let mut view = use_signal(|| None::<[f64; 4]>);
+    let mut drag = use_signal(|| None::<(f64, f64)>);
+    let mut svg_px = use_signal(|| (1000.0_f64, 800.0_f64));
+    // Geolocation fix, already projected into venue meter-space, + accuracy (m).
+    let mut location = use_signal(|| None::<[f64; 2]>);
+    let mut accuracy = use_signal(|| 0.0_f64);
+    let mut geo_msg = use_signal(String::new);
+    // Schedule rooms resolved to unit ids, highlighted live on the map.
+    let mut live = use_signal(HashSet::<String>::new);
+    let mut inited = use_signal(|| false);
+
+    // Once the venue loads, default to the ground floor (ordinal 0) and resolve
+    // the schedule's room strings to unit ids for the live overlay.
+    use_effect(move || {
+        let vb = venue.read();
+        let Some(Ok(v)) = vb.as_ref() else { return };
+        if !inited() {
+            let ground = v.levels.iter().position(|l| l.ordinal == 0).unwrap_or(0);
+            active.set(ground);
+            inited.set(true);
+        }
+        if let Some(Ok(entries)) = schedule.read().as_ref() {
+            let set: HashSet<String> = entries
+                .iter()
+                .filter_map(|e| find_unit(v, &e.room).map(|(_, u)| u.id.clone()))
+                .collect();
+            live.set(set);
+        }
+    });
+
+    let binding = venue.read();
+    let v = binding.as_ref().and_then(|r| r.as_ref().ok());
+
+    let viewbox = v.map(|v| view_of(v, view())).unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    let viewbox_str = format!("{} {} {} {}", viewbox[0], viewbox[1], viewbox[2], viewbox[3]);
+    // Keep label text and marker dots a constant on-screen size regardless of
+    // zoom: convert a target pixel size into current user-space units.
+    let fpx = (viewbox[2] * 13.0 / svg_px().0.max(1.0)).clamp(0.3, 6.0);
+    let rpx = (viewbox[2] * 2.2 / svg_px().0.max(1.0)).clamp(0.05, 2.4);
+    let active_level = v.and_then(|v| v.levels.get(active()));
+    let hl_id = highlight();
+    let live_ids = live.read().clone();
+
+    rsx! {
+        header { class: "topbar",
+            h1 { "chaosnav" }
+            span { class: "tagline",
+                if let Some(v) = v { "{v.name}" } else { "live, located event map" }
+            }
+        }
+        main { class: "layout",
+            section { class: "map",
+                if v.is_some() {
+                    svg {
+                        class: "floor",
+                        view_box: "{viewbox_str}",
+                        preserve_aspect_ratio: "xMidYMid meet",
+                        onmounted: move |evt| async move {
+                            if let Ok(r) = evt.data().get_client_rect().await {
+                                svg_px.set((r.size.width, r.size.height));
+                            }
+                        },
+                        onpointerdown: move |evt| {
+                            let c = evt.client_coordinates();
+                            drag.set(Some((c.x, c.y)));
+                        },
+                        onpointerup: move |_| drag.set(None),
+                        onpointerleave: move |_| drag.set(None),
+                        onpointermove: move |evt| {
+                            if let (Some((lx, ly)), Some(Ok(vv))) = (drag(), venue.read().as_ref()) {
+                                let c = evt.client_coordinates();
+                                let cur = view_of(vv, view());
+                                let per_px = cur[2] / svg_px().0.max(1.0);
+                                let nx = cur[0] - (c.x - lx) * per_px;
+                                let ny = cur[1] - (c.y - ly) * per_px;
+                                view.set(Some([nx, ny, cur[2], cur[3]]));
+                                drag.set(Some((c.x, c.y)));
+                            }
+                        },
+                        LevelLayer { idx: active(), highlight, live }
+                        // Labels overlay — markers + highlighted/live room names,
+                        // sized to stay constant on screen as the map zooms.
+                        if let Some(lvl) = active_level {
+                            g { class: "labels",
+                                for (i, lab) in lvl.labels.iter().enumerate() {
+                                    g {
+                                        key: "lab{i}",
+                                        class: "marker kind-{lab.kind}",
+                                        transform: "translate({lab.pos[0]} {lab.pos[1]})",
+                                        circle { class: "marker-dot", r: "{rpx}" }
+                                        if lab.kind == "occupant" || lab.kind == "exhibit" {
+                                            text {
+                                                class: "marker-text",
+                                                x: "{rpx * 1.6}",
+                                                y: "{fpx * 0.35}",
+                                                font_size: "{fpx}",
+                                                "{lab.text}"
+                                            }
+                                        }
+                                    }
+                                }
+                                for u in lvl.units.iter().filter(|u| {
+                                    u.name.is_some()
+                                        && (hl_id.as_deref() == Some(u.id.as_str()) || live_ids.contains(&u.id))
+                                }) {
+                                    text {
+                                        key: "name{u.id}",
+                                        class: if live_ids.contains(&u.id) { "room-name live" } else { "room-name" },
+                                        x: "{u.centroid[0]}",
+                                        y: "{u.centroid[1]}",
+                                        font_size: "{fpx}",
+                                        text_anchor: "middle",
+                                        "{u.name.clone().unwrap_or_default()}"
+                                    }
+                                }
+                            }
+                        }
+                        // You-are-here: accuracy circle + dot, drawn floor-blind.
+                        if let Some([x, y]) = location() {
+                            g { class: "geo",
+                                circle { class: "geo-acc", cx: "{x}", cy: "{y}", r: "{accuracy()}" }
+                                circle { class: "geo-dot", cx: "{x}", cy: "{y}", r: "2.2" }
+                            }
+                        }
+                    }
+                    div { class: "map-controls",
+                        button {
+                            onclick: move |_| {
+                                if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, 0.7) }
+                            },
+                            "+"
+                        }
+                        button {
+                            onclick: move |_| {
+                                if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, 1.4) }
+                            },
+                            "−"
+                        }
+                        button {
+                            onclick: move |_| { view.set(None); highlight.set(None); },
+                            "Fit"
+                        }
+                    }
+                } else {
+                    p { class: "map-placeholder", "importing venue…" }
+                }
+            }
+
+            aside { class: "sidebar",
+                // ---- Search -----------------------------------------------
+                input {
+                    class: "search",
+                    r#type: "search",
+                    placeholder: "Search rooms, restrooms, shops…",
+                    value: "{query}",
+                    oninput: move |e| query.set(e.value()),
+                }
+                if let Some(v) = v {
+                    if !query().trim().is_empty() {
+                        ul { class: "results",
+                            for item in search(v, &query()).into_iter().take(12) {
+                                li {
+                                    class: "result",
+                                    onclick: move |_| fly(active, highlight, query, view, item.level, item.id.clone(), item.centroid, item.extent),
+                                    span { class: "result-name", "{item.label}" }
+                                    span { class: "result-kind", "{item.sub}" }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Floors -----------------------------------------------
+                if let Some(v) = v {
+                    div { class: "levels",
+                        for (i, lvl) in v.levels.iter().enumerate().rev() {
+                            button {
+                                class: if i == active() { "level on" } else { "level" },
+                                onclick: move |_| { active.set(i); highlight.set(None); },
+                                span { class: "level-short", "{lvl.short_name}" }
+                                span { class: "level-name", "{lvl.name}" }
+                            }
+                        }
+                    }
+                }
+
+                // ---- You-are-here -----------------------------------------
+                div { class: "locate",
+                    button {
+                        class: "locate-btn",
+                        onclick: move |_| async move {
+                            geo_msg.set("locating…".into());
+                            match locate().await {
+                                Some((lng, lat, acc)) => {
+                                    if let Some(Ok(v)) = venue.read().as_ref() {
+                                        location.set(Some(v.projection.project(lng, lat)));
+                                        accuracy.set(acc);
+                                        let p = v.projection.project(lng, lat);
+                                        view.set(Some([p[0] - 40.0, p[1] - 40.0, 80.0, 80.0]));
+                                        geo_msg.set(format!("located · ±{:.0} m", acc));
+                                    }
+                                }
+                                None => geo_msg.set("location unavailable".into()),
+                            }
+                        },
+                        "📍 Locate me"
+                    }
+                    button {
+                        class: "locate-btn ghost",
+                        // Demo: drop the dot at the venue centre (the real building
+                        // is in San Jose; a browser elsewhere won't geolocate onto it).
+                        onclick: move |_| {
+                            location.set(Some([0.0, 0.0]));
+                            accuracy.set(22.0);
+                            view.set(Some([-45.0, -45.0, 90.0, 90.0]));
+                            geo_msg.set("demo location · venue centre".into());
+                        },
+                        "Demo location"
+                    }
+                    if !geo_msg().is_empty() {
+                        p { class: "geo-msg", "{geo_msg}" }
+                    }
+                }
+
+                // ---- Live schedule ----------------------------------------
+                div { class: "live",
+                    h2 { "Now" }
+                    match (v, &*schedule.read()) {
+                        (Some(v), Some(Ok(entries))) => rsx! {
+                            ul { class: "agenda",
+                                for entry in entries.iter() {
+                                    {
+                                        let hit = find_unit(v, &entry.room)
+                                            .map(|(li, u)| (li, u.id.clone(), u.centroid, u.extent));
+                                        rsx! {
+                                            li {
+                                                class: "agenda-item",
+                                                onclick: move |_| {
+                                                    if let Some((li, id, c, ext)) = hit.clone() {
+                                                        fly(active, highlight, query, view, li, id, c, ext);
+                                                    }
+                                                },
+                                                div { class: "agenda-when", "{entry.time}" }
+                                                div { class: "agenda-main",
+                                                    strong { "{entry.title}" }
+                                                    span { class: "agenda-meta",
+                                                        "{entry.room} · {entry.speaker}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        (_, Some(Err(_))) => rsx! {
+                            p { class: "stale", "couldn't reach the server — retrying" }
+                        },
+                        _ => rsx! { p { class: "muted", "loading…" } },
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The SVG polygons for one floor. Memoized on `idx`: panning/zooming changes
+/// only the parent's viewBox, so this does not rebuild the ~290 polygon nodes.
+#[component]
+fn LevelLayer(idx: usize, highlight: Signal<Option<String>>, live: Signal<HashSet<String>>) -> Element {
+    let venue = use_context::<VenueRes>();
+    let binding = venue.read();
+    let Some(Ok(v)) = binding.as_ref() else {
+        return rsx! {};
+    };
+    let Some(level) = v.levels.get(idx) else {
+        return rsx! {};
+    };
+    let hl = highlight.read();
+    let live = live.read();
+
+    rsx! {
+        g { class: "units",
+            for u in level.units.iter() {
+                path {
+                    key: "{u.id}",
+                    class: unit_class(u, hl.as_deref(), &live),
+                    d: "{u.path}",
+                    onclick: {
+                        let id = u.id.clone();
+                        move |_| highlight.set(Some(id.clone()))
+                    },
+                    title { "{u.name.clone().unwrap_or_else(|| pretty_cat(&u.category))}" }
+                }
+            }
+        }
+    }
+}

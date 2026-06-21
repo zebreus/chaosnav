@@ -43,7 +43,7 @@ live schedule data instead.
 Event schedule API ──(scheduled importer, server fn)──► Turso ──► regenerate cached JSON ──► CDN
                                                           ▲                                    │
                                   Admin (single login) ───┘ room↔POI bindings          poll ~60s
-                                  uploads IMDF zip                                            │
+                                  sets IMDF path/URL + reload                                  │
                                                                                              ▼
 IMDF (static GeoJSON, georeferenced) ──► service worker cache ──► Dioxus/WASM PWA ◄───────────┘
                                                                    │ render: SVG VDOM, active level only
@@ -53,7 +53,9 @@ IMDF (static GeoJSON, georeferenced) ──► service worker cache ──► Di
 ```
 
 - **Map data** is imported as **Apple IMDF** (georeferenced GeoJSON). There is no
-  in-app editor; organizers author externally and upload an IMDF bundle.
+  in-app editor; the IMDF is authored externally (we trace it in QGIS — see the
+  [roadmap](#roadmap-to-the-first-real-event)) and loaded at runtime from a configured
+  path or URL, with an admin "Reload map" button.
 - **Live content** is pulled from existing event schedule systems
   (pretalx/frab `schedule.json`, CCC Hub, sched.com, or generic iCal). A scheduled
   importer writes to Turso and regenerates a CDN-cached JSON snapshot that clients
@@ -79,7 +81,8 @@ IMDF (static GeoJSON, georeferenced) ──► service worker cache ──► Di
 | Live delivery   | Poll a CDN-cached JSON snapshot (~1 min staleness)           |
 | Offline         | Service worker — map + search fully offline; live layer online w/ stale badge |
 | Tenancy         | One isolated instance per event (subdomain-style)            |
-| Admin auth      | Single configured admin credential                           |
+| Config          | Env-var driven (12-factor); IMDF loaded from a path/URL at runtime |
+| Admin auth      | Single password / password-command via env var               |
 
 ## Design decisions
 
@@ -105,9 +108,12 @@ the choice.
   renders an *accuracy circle*, never a precise dot, and the floor is selected
   manually. We don't overpromise precision in copy.
 - **SVG-in-VDOM has a node-count ceiling on low-end phones** (exactly the devices a
-  crowded venue brings). Mitigations are mandatory from day one, not later
-  optimizations: render **only the active level**, simplify IMDF geometry on import,
-  and viewport-cull. This is the project's main performance risk.
+  crowded venue brings). The cheap mitigations ship from day one — render **only the
+  active level**, and project/round geometry on import — and they're enough on
+  desktop. The heavier ones (viewport culling, further geometry simplification) are
+  held back as **measurement-driven**: add them only if a real mid-range phone
+  actually stutters on the traced venue (see [Biggest open risk](#biggest-open-risk)).
+  This is still the project's main performance risk.
 - **Room binding is manual, per event.** Accepted as the only reliable approach;
   it's one-time organizer setup.
 
@@ -117,7 +123,12 @@ the choice.
 chaosnav/
 ├── Cargo.toml            # single-crate Dioxus 0.7 fullstack app (web + server features)
 ├── src/
-│   ├── main.rs           # router, UI components, map rendering, #[get] server functions
+│   ├── main.rs           # entry point, router, App shell, module wiring
+│   ├── ui.rs             # the map view + memoized per-floor polygon layer
+│   ├── viewport.rs       # pure viewBox/zoom/fly + unit-class helpers (no rsx, no I/O)
+│   ├── search.rs         # substring search over units + POI markers
+│   ├── geo.rs            # browser geolocation (web only)
+│   ├── api.rs            # #[get] server functions (the client/server boundary)
 │   ├── model.rs          # shared types (Venue/Level/Unit/Label) + the projection
 │   └── imdf.rs           # server-only IMDF importer (GeoJSON → projected SVG paths)
 ├── assets/               # main.css, favicon (content-hashed by the asset! macro)
@@ -200,6 +211,84 @@ Deploy on NixOS via the flake's module:
    and Turso are still stubbed by a server function returning real room IDs.*
 5. ⬜ **Admin login + binding UI** — replaces the hardcoded bindings.
 6. ⬜ **Service worker / PWA offline + stale badges** — hardens for the venue.
+
+## Roadmap to the first real event
+
+The target for the next phase is **shipping to one real, smaller/regional CCC-style
+event**. That flips the priority order: the real-data path moves to the front and the
+vendored Dinoseum sample is demoted to a dev fixture. The decisions below were
+resolved deliberately; they *refine* the design above where a real deployment forced
+specifics (env-driven config, runtime IMDF loading, the frab feed, nginx/ACME).
+
+### Map data — trace it ourselves
+
+- The venue almost certainly has no published IMDF, so we **trace it ourselves from
+  the floor plan**, **georeferenced** in real WGS84 (this is what keeps the
+  you-are-here dot anchored — a non-georeferenced schematic would break it).
+- Toolchain: **QGIS** to georeference the floor-plan raster and digitize features,
+  **Apple's IMDF Sandbox** to validate the archive.
+- Ingest stays **strict IMDF as the single path** (preserving the standards bet and
+  the renderer as-is), so we **harden `imdf.rs`** for real-world variety the Apple
+  sample never exercised: `MultiPolygon` geometry, missing `display_point` (fall back
+  to a computed centroid), a broader category set, and tolerance for malformed input.
+- **Map scope is "essential"** to bound the volunteer tracing effort: level outlines,
+  categorized unit polygons (room / hall / restroom / stairs / …), amenity points
+  (toilets, food, info, exits, first-aid), and room-name labels. Doors/openings,
+  fixtures, and sections are **out** for v1.
+
+### Live layer — frab → Turso → now/next
+
+- Build the **full importer + embedded Turso** (persistence, the binding store, and
+  history justify the database over a bare in-memory cache).
+- The importer speaks the **frab-format `schedule.json`** — the de-facto CCC schedule
+  standard, also emitted by pretalx and aggregated by the CCC Hub — so one adapter
+  covers whatever backend the orga runs. It must be **failure-tolerant**: if the feed
+  is down, keep serving the last good snapshot and mark it stale.
+- Surface **"Now & Next" per room only**: each bound room shows its current/next
+  session, plus a "happening now" sidebar. **Search stays rooms + amenities** for now
+  (no talk/speaker index yet). Clients **poll a cached snapshot (~60 s)** that carries
+  a `generated_at` timestamp for the stale badge.
+- **Time is event-local:** "now" is computed in the event's timezone (from the feed),
+  with a debug/time-override so it can be demoed outside the event window.
+
+### Binding & admin
+
+- **Auto-seed bindings by normalized name match** on each import; persist in Turso.
+  An **admin UI** resolves the unmatched/ambiguous rooms by hand (pick a room → click
+  its unit on the map) and can override any binding.
+- **Admin auth = a single password, or a password *command*, supplied via env var**
+  (the command form keeps the secret out of the process environment). The admin UI
+  also exposes a **"Reload map"** button.
+
+### Configuration, provisioning & deploy
+
+- **All configuration is env-var driven (12-factor).** No per-event rebuilds: one
+  generic binary, configured by environment.
+- The venue **IMDF is loaded at runtime from an env-var path *or* URL** (not
+  `include_str!`), parsed once at boot and held as **hot-swappable in-memory state**
+  so the admin "Reload map" button can replace it without a restart. The embedded
+  Dinoseum sample remains only as a dev fallback.
+- Deploy on **NixOS + nginx + ACME**. **The operator owns the certificate** (standard
+  `services.nginx` + `enableACME`); chaosnav serves plain HTTP and offers a module
+  convenience that wires up `virtualHosts.<hostName>` (with `enableACME` / `forceSSL`)
+  when a host name is set. **Valid TLS is mandatory** — the browser Geolocation API
+  only runs in a secure context, so without a real cert the you-are-here dot is dead.
+- **Full PWA:** a service worker caches the app shell, the IMDF, and the last schedule
+  snapshot; the live layer shows a **stale badge** when polls fail; installable to the
+  home screen.
+
+### Build sequence
+
+The traced IMDF is a slow, external **long pole**; the backend is a parallel track.
+
+1. **Kick off the QGIS trace immediately** (runs in the background).
+2. **Thinnest vertical slice to a live HTTPS URL**, against the sample venue:
+   env-var config → runtime IMDF loading → importer hardening → frab import →
+   now/next → auto-bind-by-name → nginx vhost. This deliberately **surfaces the
+   integration risks early** (TLS / secure-context geolocation, real frab-feed quirks).
+3. **Admin UI** — auth, manual binding, map reload.
+4. **PWA** — offline shell + IMDF + snapshot, stale badge.
+5. **Swap in the real traced IMDF**, then the real-phone perf check below.
 
 ## Biggest open risk
 
