@@ -43,30 +43,38 @@ How the map should feel to control — a behavioural contract, not an aspiration
 
 - **Panning.** You press anywhere on the map and the point under your cursor stays
   welded to it as you move — the map follows your hand exactly, one-to-one, at any
-  zoom level. Releasing leaves the map where you let go. A drag is purely a drag: it
-  never selects or changes anything underneath. Panning continues smoothly even if
-  your cursor strays past the edge of the map mid-drag, and only ends when you
-  release the button.
-- **Clicking.** A clean click (a press and release with no real movement) on a room
-  selects and highlights it. The distinction between a click and a drag is based on
-  whether the pointer actually traveled, so an intended click always selects and an
-  intended drag never does — there's no ambiguous middle.
-- **Wheel / trackpad zoom.** Scrolling zooms the map, and it zooms *toward the
-  cursor*: the spot under your pointer is the fixed point, so you can scroll into a
-  specific room and it grows in place rather than sliding away. Scroll up to zoom in,
-  down to zoom out, in smooth proportional steps. This works anywhere over the map,
-  regardless of what feature happens to be under the pointer.
-- **Button zoom.** The +, −, and Fit buttons are always visible in the corner of the
-  map. + and − zoom in and out about the map's centre in consistent steps; Fit frames
-  the entire venue. They behave identically to wheel zoom, just centre-anchored, and
-  they're reachable at any window size.
-- **The frame itself.** The map always fills its whole area — no wasted margins — and
-  screen distance maps to map distance the same in every direction, so a given drag or
-  zoom feels the same horizontally and vertically. Labels and location markers hold a
+  zoom level. The gesture is continuous: it keeps tracking even if your cursor wanders
+  past the edge of the map, and ends only when you release. A drag is purely a drag —
+  it never selects or changes anything underneath.
+- **Clicking.** A clean click — press and release with no real travel — selects and
+  highlights the room under the pointer. Click and drag are told apart by whether the
+  pointer actually moved, so an intended click always selects and an intended drag
+  never does; there's no ambiguous middle.
+- **Zooming.** Scrolling or pinching zooms *toward the cursor*: the spot under your
+  pointer is the fixed point, so you can scroll into a specific room and it grows in
+  place rather than sliding away. Zoom is smooth and proportional to the size of the
+  gesture — a gentle nudge nudges, a firm motion moves more — and it's calibrated per
+  input so each device feels natural in its own right: a mouse wheel, a trackpad
+  two-finger scroll, and a trackpad pinch all feel right, even though each reports
+  motion differently. These gestures act only on the map, never the browser page.
+- **Buttons.** The +, −, and Fit controls sit in the corner of the map, always visible
+  and reachable at any window size. + and − step the zoom in and out about the centre;
+  Fit frames the whole venue. They behave just like wheel zoom, only centre-anchored.
+- **You can't get lost.** The view is always anchored to the building. You can never
+  pull out so far the venue shrinks to a speck — the most zoomed-out you can go is the
+  whole venue framed — and you can never dive in past roughly a single room's worth of
+  detail. The map can't be pushed off-screen: there's always venue under you. When you
+  reach a limit, the map simply holds there — pushing further does nothing, no drift,
+  no creep — and Fit is always the one-tap way back to the whole venue. Every gesture
+  leaves you somewhere still oriented on the building.
+- **The frame itself.** The map fills its whole area with no wasted margins, and screen
+  distance maps to map distance the same in every direction, so a given drag or zoom
+  feels identical horizontally and vertically. Room labels and location markers hold a
   constant on-screen size as you zoom, staying legible whether you're looking at the
-  whole venue or a single closet.
-- **Overall feel.** Direct and predictable: the map goes exactly where you push it and
-  zooms exactly where you point, the same way every time, with grab/grabbing cursor
+  entire venue or a single closet.
+- **Overall feel.** Direct, predictable, and safe: the map goes exactly where you push
+  it, zooms exactly where you point, behaves the same way every time, stops cleanly at
+  its limits, and never strands you away from the building — with grab/grabbing cursor
   feedback making it obvious the surface is draggable.
 
 ## How it works
