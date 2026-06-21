@@ -65,14 +65,12 @@ body {
 
 .searchwrap {
     position: relative;
-    flex: 1;
-    max-width: 32rem;
+    flex: 1; /* fill the bar so there's no dead space beside the search */
 }
 
 /* On narrow screens, drop the title so search gets the whole bar. */
 @media (max-width: 600px) {
     .brand { display: none; }
-    .searchwrap { max-width: none; }
 }
 
 .layout {
