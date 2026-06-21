@@ -7,6 +7,7 @@
 //! so panning/zooming — which only changes the parent's viewBox — does not
 //! rebuild the ~290 polygon nodes of the active floor.
 
+use dioxus::html::geometry::WheelDelta;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 
@@ -103,6 +104,20 @@ pub fn MapView() -> Element {
                                 svg_px.set((r.size.width, r.size.height));
                                 svg_org.set((r.origin.x, r.origin.y));
                             }
+                            // Two native listeners Dioxus can't express from rsx:
+                            //  - a non-passive `wheel` so pinch/scroll zoom only the map, not
+                            //    the whole page (the browser's ctrl+wheel default);
+                            //  - pointer capture on press so a drag keeps panning even when the
+                            //    cursor leaves the map, and the release is always delivered.
+                            // Dioxus still receives both events for the zoom/pan logic itself.
+                            let _ = document::eval(
+                                r#"const s = document.querySelector('svg.floor');
+                                   if (s && !s.dataset.mapinit) {
+                                       s.dataset.mapinit = '1';
+                                       s.addEventListener('wheel', e => e.preventDefault(), { passive: false });
+                                       s.addEventListener('pointerdown', e => { try { s.setPointerCapture(e.pointerId); } catch (_) {} });
+                                   }"#,
+                            );
                         },
                         onpointerdown: move |evt| {
                             let c = evt.client_coordinates();
@@ -110,7 +125,6 @@ pub fn MapView() -> Element {
                             panned.set(false);
                         },
                         onpointerup: move |_| drag.set(None),
-                        onpointerleave: move |_| drag.set(None),
                         onpointermove: move |evt| {
                             if let (Some((lx, ly)), Some(Ok(vv))) = (drag(), venue.read().as_ref()) {
                                 let c = evt.client_coordinates();
@@ -137,7 +151,20 @@ pub fn MapView() -> Element {
                                 let c = evt.client_coordinates();
                                 let ux = cur[0] + ((c.x - ox) / w.max(1.0)) * cur[2];
                                 let uy = cur[1] + ((c.y - oy) / h.max(1.0)) * cur[3];
-                                let f = if evt.delta().strip_units().y > 0.0 { 1.1 } else { 0.9 };
+                                // Normalise the scroll amount to pixels (trackpads report
+                                // pixels, mice often lines/pages) and map it to a
+                                // *proportional* zoom factor: total zoom tracks the size of
+                                // the gesture, not the number of wheel events it fires. A
+                                // gentle trackpad swipe or pinch nudges; a mouse notch steps.
+                                let dy = match evt.delta() {
+                                    WheelDelta::Pixels(v) => v.y,
+                                    WheelDelta::Lines(v) => v.y * 33.0,
+                                    WheelDelta::Pages(v) => v.y * 1000.0,
+                                };
+                                if dy == 0.0 {
+                                    return;
+                                }
+                                let f = (dy * 0.0016).exp().clamp(0.5, 2.0);
                                 view.set(Some([
                                     ux - (ux - cur[0]) * f,
                                     uy - (uy - cur[1]) * f,
