@@ -16,7 +16,7 @@ use crate::api::{get_schedule, get_venue};
 use crate::geo::locate;
 use crate::model::Venue;
 use crate::search::{find_unit, search};
-use crate::viewport::{fit_aspect, fly, pretty_cat, unit_class, view_of, zoom};
+use crate::viewport::{clamp_view, fit_aspect, fly, pretty_cat, unit_class, view_of, zoom, zoom_limits};
 
 /// The venue resource, shared with the map layer through context.
 pub type VenueRes = Resource<ServerFnResult<Venue>>;
@@ -76,7 +76,9 @@ pub fn MapView() -> Element {
     // letterboxes — then 1 screen pixel is the same number of user-space units
     // on both axes (`per_px`), which keeps drag-to-pan glued to the cursor.
     let aspect = (svg_px().0 / svg_px().1.max(1.0)).max(0.01);
-    let viewbox = v.map(|v| fit_aspect(view_of(v, view()), aspect)).unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    let viewbox = v
+        .map(|v| clamp_view(v, fit_aspect(view_of(v, view()), aspect), aspect))
+        .unwrap_or([0.0, 0.0, 100.0, 100.0]);
     let viewbox_str = format!("{} {} {} {}", viewbox[0], viewbox[1], viewbox[2], viewbox[3]);
     let per_px = viewbox[2] / svg_px().0.max(1.0);
     // Keep label text and marker dots a constant on-screen size regardless of zoom.
@@ -137,7 +139,8 @@ pub fn MapView() -> Element {
                                 }
                                 let cur = fit_aspect(view_of(vv, view()), aspect);
                                 let per_px = cur[2] / svg_px().0.max(1.0);
-                                view.set(Some([cur[0] - dx * per_px, cur[1] - dy * per_px, cur[2], cur[3]]));
+                                let next = [cur[0] - dx * per_px, cur[1] - dy * per_px, cur[2], cur[3]];
+                                view.set(Some(clamp_view(vv, next, aspect)));
                                 drag.set(Some((c.x, c.y)));
                             }
                         },
@@ -174,12 +177,18 @@ pub fn MapView() -> Element {
                                     0.0016
                                 };
                                 let f = (dy * k).exp().clamp(0.5, 2.0);
-                                view.set(Some([
+                                // Clamp the factor to the zoom range *before* anchoring, so at
+                                // a limit f collapses to 1.0 — no zoom and, crucially, no pan
+                                // toward the cursor (which a width-only clamp would leak).
+                                let (min_w, max_w) = zoom_limits(vv, aspect);
+                                let f = ((cur[2] * f).clamp(min_w, max_w)) / cur[2];
+                                let next = [
                                     ux - (ux - cur[0]) * f,
                                     uy - (uy - cur[1]) * f,
                                     cur[2] * f,
                                     cur[3] * f,
-                                ]));
+                                ];
+                                view.set(Some(clamp_view(vv, next, aspect)));
                             }
                         },
                         LevelLayer { idx: active(), highlight, live, panned }

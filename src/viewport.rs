@@ -58,13 +58,39 @@ pub fn view_of(v: &Venue, view: Option<[f64; 4]>) -> [f64; 4] {
     })
 }
 
+/// The allowed viewBox width range `(min, max)`: never more zoomed-out than the
+/// whole-venue Fit view, never closer than a few metres across. Callers clamp
+/// the zoom *factor* to this so cursor-anchored zoom can't drift the map once a
+/// limit is hit (clamping only the resulting width would let the centre creep).
+pub fn zoom_limits(v: &Venue, aspect: f64) -> (f64, f64) {
+    let fit_w = fit_aspect(view_of(v, None), aspect)[2];
+    (12.0_f64.min(fit_w), fit_w)
+}
+
+/// Keep the view from getting lost. Clamps a proposed viewBox two ways:
+///   - **zoom**: width held within [`zoom_limits`];
+///   - **pan**: the viewBox centre stays within the venue bounds, so the map
+///     can't be dragged entirely off-screen.
+///
+/// Expects `b` to already match the viewport `aspect` (e.g. via [`fit_aspect`]).
+pub fn clamp_view(v: &Venue, b: [f64; 4], aspect: f64) -> [f64; 4] {
+    let (min_w, max_w) = zoom_limits(v, aspect);
+    let w = b[2].clamp(min_w, max_w);
+    let h = w / aspect;
+    let (cx, cy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+    let [min_x, min_y, max_x, max_y] = v.bbox;
+    let cx = cx.clamp(min_x, max_x);
+    let cy = cy.clamp(min_y, max_y);
+    [cx - w / 2.0, cy - h / 2.0, w, h]
+}
+
 /// Zoom the current viewBox about its centre (`factor < 1` zooms in). Takes the
 /// viewport `aspect` so the stored box stays letterbox-free like the rendered one.
 pub fn zoom(view: &mut Signal<Option<[f64; 4]>>, v: &Venue, aspect: f64, factor: f64) {
     let cur = fit_aspect(view_of(v, *view.peek()), aspect);
     let (cx, cy) = (cur[0] + cur[2] / 2.0, cur[1] + cur[3] / 2.0);
     let (w, h) = (cur[2] * factor, cur[3] * factor);
-    view.set(Some([cx - w / 2.0, cy - h / 2.0, w, h]));
+    view.set(Some(clamp_view(v, [cx - w / 2.0, cy - h / 2.0, w, h], aspect)));
 }
 
 /// CSS classes for a unit polygon: `unit cat-<category>` plus `live`/`hl` state.
