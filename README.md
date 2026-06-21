@@ -37,6 +37,38 @@ live schedule data instead.
 3. **You-are-here dot** — the browser Geolocation API, plotted directly onto the
    georeferenced IMDF. Floor is chosen manually.
 
+## Map interaction
+
+How the map should feel to control — a behavioural contract, not an aspiration.
+
+- **Panning.** You press anywhere on the map and the point under your cursor stays
+  welded to it as you move — the map follows your hand exactly, one-to-one, at any
+  zoom level. Releasing leaves the map where you let go. A drag is purely a drag: it
+  never selects or changes anything underneath. Panning continues smoothly even if
+  your cursor strays past the edge of the map mid-drag, and only ends when you
+  release the button.
+- **Clicking.** A clean click (a press and release with no real movement) on a room
+  selects and highlights it. The distinction between a click and a drag is based on
+  whether the pointer actually traveled, so an intended click always selects and an
+  intended drag never does — there's no ambiguous middle.
+- **Wheel / trackpad zoom.** Scrolling zooms the map, and it zooms *toward the
+  cursor*: the spot under your pointer is the fixed point, so you can scroll into a
+  specific room and it grows in place rather than sliding away. Scroll up to zoom in,
+  down to zoom out, in smooth proportional steps. This works anywhere over the map,
+  regardless of what feature happens to be under the pointer.
+- **Button zoom.** The +, −, and Fit buttons are always visible in the corner of the
+  map. + and − zoom in and out about the map's centre in consistent steps; Fit frames
+  the entire venue. They behave identically to wheel zoom, just centre-anchored, and
+  they're reachable at any window size.
+- **The frame itself.** The map always fills its whole area — no wasted margins — and
+  screen distance maps to map distance the same in every direction, so a given drag or
+  zoom feels the same horizontally and vertically. Labels and location markers hold a
+  constant on-screen size as you zoom, staying legible whether you're looking at the
+  whole venue or a single closet.
+- **Overall feel.** Direct and predictable: the map goes exactly where you push it and
+  zooms exactly where you point, the same way every time, with grab/grabbing cursor
+  feedback making it obvious the surface is draggable.
+
 ## How it works
 
 ```
@@ -294,7 +326,8 @@ The traced IMDF is a slow, external **long pole**; the backend is a parallel tra
 
 The custom SVG renderer is the whole bet. The slice-1 spike is **done** and renders a
 real Apple sample venue (~290 SVG polygons per level, only the active level mounted)
-smoothly on a desktop browser, with pan, zoom, and fly-to. The remaining risk is the
+smoothly on a desktop browser, with the full [map interaction](#map-interaction)
+model (cursor-anchored pan/zoom, click-to-select, fly-to). The remaining risk is the
 **low-end phone** in a crowded venue — that measurement is still owed. If it doesn't
 hold, the pre-agreed fallback is `wgpu` or interop to
 [MapLibre GL JS](https://maplibre.org/) — a decision driven by that measurement, not

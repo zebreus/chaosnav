@@ -14,7 +14,7 @@ use crate::api::{get_schedule, get_venue};
 use crate::geo::locate;
 use crate::model::Venue;
 use crate::search::{find_unit, search};
-use crate::viewport::{fly, pretty_cat, unit_class, view_of, zoom};
+use crate::viewport::{fit_aspect, fly, pretty_cat, unit_class, view_of, zoom};
 
 /// The venue resource, shared with the map layer through context.
 pub type VenueRes = Resource<ServerFnResult<Venue>>;
@@ -32,7 +32,14 @@ pub fn MapView() -> Element {
     // Pan/zoom: `None` = fit whole venue; `Some([x,y,w,h])` = explicit viewBox.
     let mut view = use_signal(|| None::<[f64; 4]>);
     let mut drag = use_signal(|| None::<(f64, f64)>);
+    // Did the current press actually pan? If so, the pointer-up must not be
+    // treated as a click that selects whatever room is under the cursor.
+    let mut panned = use_signal(|| false);
     let mut svg_px = use_signal(|| (1000.0_f64, 800.0_f64));
+    // The SVG's top-left in viewport pixels, so a wheel event's client
+    // coordinate can be turned into a position *within* the map regardless of
+    // which child element happens to be under the pointer.
+    let mut svg_org = use_signal(|| (0.0_f64, 0.0_f64));
     // Geolocation fix, already projected into venue meter-space, + accuracy (m).
     let mut location = use_signal(|| None::<[f64; 2]>);
     let mut accuracy = use_signal(|| 0.0_f64);
@@ -63,12 +70,16 @@ pub fn MapView() -> Element {
     let binding = venue.read();
     let v = binding.as_ref().and_then(|r| r.as_ref().ok());
 
-    let viewbox = v.map(|v| view_of(v, view())).unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    // Match the viewBox to the viewport's aspect ratio so `meet` never
+    // letterboxes — then 1 screen pixel is the same number of user-space units
+    // on both axes (`per_px`), which keeps drag-to-pan glued to the cursor.
+    let aspect = (svg_px().0 / svg_px().1.max(1.0)).max(0.01);
+    let viewbox = v.map(|v| fit_aspect(view_of(v, view()), aspect)).unwrap_or([0.0, 0.0, 100.0, 100.0]);
     let viewbox_str = format!("{} {} {} {}", viewbox[0], viewbox[1], viewbox[2], viewbox[3]);
-    // Keep label text and marker dots a constant on-screen size regardless of
-    // zoom: convert a target pixel size into current user-space units.
-    let fpx = (viewbox[2] * 13.0 / svg_px().0.max(1.0)).clamp(0.3, 6.0);
-    let rpx = (viewbox[2] * 2.2 / svg_px().0.max(1.0)).clamp(0.05, 2.4);
+    let per_px = viewbox[2] / svg_px().0.max(1.0);
+    // Keep label text and marker dots a constant on-screen size regardless of zoom.
+    let fpx = (per_px * 13.0).clamp(0.3, 6.0);
+    let rpx = (per_px * 2.2).clamp(0.05, 2.4);
     let active_level = v.and_then(|v| v.levels.get(active()));
     let hl_id = highlight();
     let live_ids = live.read().clone();
@@ -90,26 +101,52 @@ pub fn MapView() -> Element {
                         onmounted: move |evt| async move {
                             if let Ok(r) = evt.data().get_client_rect().await {
                                 svg_px.set((r.size.width, r.size.height));
+                                svg_org.set((r.origin.x, r.origin.y));
                             }
                         },
                         onpointerdown: move |evt| {
                             let c = evt.client_coordinates();
                             drag.set(Some((c.x, c.y)));
+                            panned.set(false);
                         },
                         onpointerup: move |_| drag.set(None),
                         onpointerleave: move |_| drag.set(None),
                         onpointermove: move |evt| {
                             if let (Some((lx, ly)), Some(Ok(vv))) = (drag(), venue.read().as_ref()) {
                                 let c = evt.client_coordinates();
-                                let cur = view_of(vv, view());
+                                let (dx, dy) = (c.x - lx, c.y - ly);
+                                // Past a few pixels this is a pan, not a click —
+                                // remember so pointer-up doesn't select a room.
+                                if dx.abs() + dy.abs() > 2.0 {
+                                    panned.set(true);
+                                }
+                                let cur = fit_aspect(view_of(vv, view()), aspect);
                                 let per_px = cur[2] / svg_px().0.max(1.0);
-                                let nx = cur[0] - (c.x - lx) * per_px;
-                                let ny = cur[1] - (c.y - ly) * per_px;
-                                view.set(Some([nx, ny, cur[2], cur[3]]));
+                                view.set(Some([cur[0] - dx * per_px, cur[1] - dy * per_px, cur[2], cur[3]]));
                                 drag.set(Some((c.x, c.y)));
                             }
                         },
-                        LevelLayer { idx: active(), highlight, live }
+                        // Mouse-wheel / trackpad zoom anchored at the cursor: the
+                        // point under the pointer stays put. Scroll down zooms out.
+                        onwheel: move |evt| {
+                            if let Some(Ok(vv)) = venue.read().as_ref() {
+                                let (w, h) = svg_px();
+                                let (ox, oy) = svg_org();
+                                let cur = fit_aspect(view_of(vv, view()), aspect);
+                                // Pointer position within the map (no letterbox → linear).
+                                let c = evt.client_coordinates();
+                                let ux = cur[0] + ((c.x - ox) / w.max(1.0)) * cur[2];
+                                let uy = cur[1] + ((c.y - oy) / h.max(1.0)) * cur[3];
+                                let f = if evt.delta().strip_units().y > 0.0 { 1.1 } else { 0.9 };
+                                view.set(Some([
+                                    ux - (ux - cur[0]) * f,
+                                    uy - (uy - cur[1]) * f,
+                                    cur[2] * f,
+                                    cur[3] * f,
+                                ]));
+                            }
+                        },
+                        LevelLayer { idx: active(), highlight, live, panned }
                         // Labels overlay — markers + highlighted/live room names,
                         // sized to stay constant on screen as the map zooms.
                         if let Some(lvl) = active_level {
@@ -158,13 +195,13 @@ pub fn MapView() -> Element {
                     div { class: "map-controls",
                         button {
                             onclick: move |_| {
-                                if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, 0.7) }
+                                if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, aspect, 0.7) }
                             },
                             "+"
                         }
                         button {
                             onclick: move |_| {
-                                if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, 1.4) }
+                                if let Some(Ok(vv)) = venue.read().as_ref() { zoom(&mut view, vv, aspect, 1.4) }
                             },
                             "−"
                         }
@@ -299,7 +336,12 @@ pub fn MapView() -> Element {
 /// The SVG polygons for one floor. Memoized on `idx`: panning/zooming changes
 /// only the parent's viewBox, so this does not rebuild the ~290 polygon nodes.
 #[component]
-fn LevelLayer(idx: usize, highlight: Signal<Option<String>>, live: Signal<HashSet<String>>) -> Element {
+fn LevelLayer(
+    idx: usize,
+    highlight: Signal<Option<String>>,
+    live: Signal<HashSet<String>>,
+    panned: Signal<bool>,
+) -> Element {
     let venue = use_context::<VenueRes>();
     let binding = venue.read();
     let Some(Ok(v)) = binding.as_ref() else {
@@ -320,7 +362,13 @@ fn LevelLayer(idx: usize, highlight: Signal<Option<String>>, live: Signal<HashSe
                     d: "{u.path}",
                     onclick: {
                         let id = u.id.clone();
-                        move |_| highlight.set(Some(id.clone()))
+                        move |_| {
+                            // Swallow the click that ends a drag-pan.
+                            if panned() {
+                                return;
+                            }
+                            highlight.set(Some(id.clone()));
+                        }
                     },
                     title { "{u.name.clone().unwrap_or_else(|| pretty_cat(&u.category))}" }
                 }

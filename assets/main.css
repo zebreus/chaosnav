@@ -25,6 +25,13 @@ body {
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+/* Dioxus mounts the app here; give it a definite height so the percentage
+   heights below resolve (otherwise the layout grows to its content and the
+   map's bottom-anchored zoom controls slide off the bottom of the window). */
+#main {
+    height: 100%;
+}
+
 .topbar {
     display: flex;
     align-items: baseline;
