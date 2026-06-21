@@ -153,7 +153,7 @@ IMDF (static GeoJSON, georeferenced) ──► service worker cache ──► Di
 | Live delivery   | Poll a CDN-cached JSON snapshot (~1 min staleness)           |
 | Offline         | Service worker — map + search fully offline; live layer online w/ stale badge |
 | Tenancy         | One isolated instance per event (subdomain-style)            |
-| Config          | Env-var driven (12-factor); IMDF loaded from a path/URL at runtime |
+| Config          | Env (secrets/infra) + Turso (event content, admin-editable, env-seeded) |
 | Admin auth      | Single password / password-command via env var               |
 
 ## Design decisions
@@ -281,7 +281,9 @@ Deploy on NixOS via the flake's module:
 4. 🟡 **Schedule importer → Turso → cached JSON → poll → overlay on rooms.** *The
    overlay + room binding are done (live rooms highlighted, clickable); the importer
    and Turso are still stubbed by a server function returning real room IDs.*
-5. ⬜ **Admin login + binding UI** — replaces the hardcoded bindings.
+5. ⬜ **Admin login + binding UI** — Turso-backed password session, a `/admin`
+   route, the room→unit dropdown binding list with name-match auto-seed, and a
+   validated "Reload map" swap. Replaces the hardcoded bindings.
 6. ⬜ **Service worker / PWA offline + stale badges** — hardens for the venue.
 
 ## Roadmap to the first real event
@@ -326,21 +328,75 @@ specifics (env-driven config, runtime IMDF loading, the frab feed, nginx/ACME).
 
 ### Binding & admin
 
-- **Auto-seed bindings by normalized name match** on each import; persist in Turso.
-  An **admin UI** resolves the unmatched/ambiguous rooms by hand (pick a room → click
-  its unit on the map) and can override any binding.
-- **Admin auth = a single password, or a password *command*, supplied via env var**
-  (the command form keeps the secret out of the process environment). The admin UI
-  also exposes a **"Reload map"** button.
+- **Auth is a single password, or a password *command*, supplied via env var**
+  (`ADMIN_SECRET`; the command form keeps the secret out of the process
+  environment). Login does a **constant-time compare** — a long, random secret is
+  the whole defence, so the docs require one; there's no rate-limiting in v1. On
+  success the server mints a random token in a **Turso `sessions` table** and sets
+  it as an HttpOnly/Secure cookie; every admin server function checks it per
+  request, so sessions are revocable server-side. This makes the admin layer
+  **depend on the Turso slice landing first**.
+- **The admin UI is a `/admin` route in the same crate**, gated entirely by the
+  server-fn auth check (client routing is not the boundary). It renders **no map** —
+  see the binding UI below — so the attendee map renderer is untouched.
+- **Bindings auto-seed by normalized name match** on each import and persist in
+  Turso as `bindings(room, unit_id, source, present)`, where `source` is
+  `auto | manual`. **Auto-matching only ever fills rooms with no binding and never
+  overwrites a manual one** — a hand-binding may deliberately contradict the name
+  (`HALL 1` → a unit named *Main Stage*), and that intent is sacred.
+- **The binding UI is a list, not a map gesture:** every schedule room name with a
+  dropdown beside it of **named, room-like IMDF units, grouped by floor**
+  (`<optgroup>` per level, `Name — category` labels, value = unit id). Walkways,
+  elevators and unnamed units are filtered out, which keeps the list to the handful
+  of real rooms an organizer would bind — and makes hardening `imdf.rs`'s category
+  mapping (so session rooms land in a room-like category) load-bearing.
+- **Schedule import runs on a background timer every `poll_secs`, plus a manual
+  "Import now"** for setup. Each import upserts the distinct room set: new rooms get
+  an auto-bind attempt; rooms that vanish from the feed keep their row but are
+  flagged **absent** (collapsed below the active rooms — they may return, and
+  deleting would lose manual work).
+- **A map re-import re-heals bindings rather than dropping them:** a manual binding
+  whose unit survives is kept untouched; a manual binding whose unit vanished
+  becomes **broken** for a human to re-resolve (never silently re-matched by name);
+  an auto binding whose unit vanished is re-matched or falls back to **unmatched**.
+  The admin UI surfaces the broken/unmatched queue. The **"Reload map"** action
+  itself is described under [Configuration](#configuration-provisioning--deploy).
 
 ### Configuration, provisioning & deploy
 
-- **All configuration is env-var driven (12-factor).** No per-event rebuilds: one
-  generic binary, configured by environment.
-- The venue **IMDF is loaded at runtime from an env-var path *or* URL** (not
-  `include_str!`), parsed once at boot and held as **hot-swappable in-memory state**
-  so the admin "Reload map" button can replace it without a restart. The embedded
-  Dinoseum sample remains only as a dev fallback.
+- **Config splits on one principle — *env sets where the process lives, the admin
+  sets what the event is*.** Env vars hold only secrets and infrastructure
+  (`ADMIN_SECRET`, `PORT`, `DB_PATH`, `HOST`) and are immutable without a restart.
+  Everything else — the IMDF source, the schedule feed URL, `poll_secs`, the
+  timezone, the time-override — is *content*, stored in Turso and editable live from
+  the admin UI.
+- **Content settings reconcile from env on every boot, until an admin takes them
+  over.** At startup each content key is reconciled: if no human has set it, its row
+  is (re)written from the current env var (`CHAOSNAV_IMDF`, `CHAOSNAV_SCHEDULE_URL`,
+  …), or from a built-in default if no env var is set. So an env var stays
+  authoritative across restarts — change it and redeploy and the new value takes
+  effect — **for as long as the field is still env-owned**. The moment an admin edits
+  a field in the UI its `source` flips to `admin`, which *detaches* it from the env
+  var: from then on the DB wins and reconciliation leaves it alone.
+- **Every settings row records its `source` — `env`, `default`, or `admin`** (the
+  same idea as `bindings.source`: *did a human set this, or did the system?*). The
+  admin UI badges each field by this ownership state — *from env* means "still tracks
+  the env var on restart", *set here* means "admin-owned, env ignored". If an
+  env-owned field's env var is later removed, reconciliation falls back to the
+  built-in default rather than freezing the last value.
+- **The frontend never waits on an admin.** Because every content key always
+  resolves — to its env value, an admin override, or a built-in default (the dev
+  Dinoseum venue) — the map works on a bare `CHAOSNAV_IMDF` deploy with no admin
+  interaction at all. The first-run **setup screen** is a *non-blocking* nudge to
+  review/confirm env-or-default content, never a gate; only a genuinely unresolvable
+  IMDF source shows the "not configured yet" state.
+- The venue IMDF (from the reconciled source above, a path *or* URL — not
+  `include_str!`) is parsed at boot and held as **hot-swappable in-memory state**
+  (`Arc<Venue>`). The admin **"Reload map"** button re-imports into a *new* venue off
+  to the side, validates it (`≥ 1 level && ≥ 1 unit`), and only then **atomically
+  swaps** it in; on any failure it keeps serving the old venue and reports the error,
+  so attendees never see a half-broken map mid-event. (The schedule importer follows
+  the same keep-last-good-on-failure rule, marking the snapshot stale.)
 - Deploy on **NixOS + nginx + ACME**. **The operator owns the certificate** (standard
   `services.nginx` + `enableACME`); chaosnav serves plain HTTP and offers a module
   convenience that wires up `virtualHosts.<hostName>` (with `enableACME` / `forceSSL`)
