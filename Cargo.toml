@@ -23,9 +23,14 @@ serde_json = { version = "1", optional = true }
 # crate to 0.2.118 to keep the Nix build self-consistent. Bump both together.
 wasm-bindgen = "=0.2.118"
 
+# web-sys (web only) is used for one thing: a synchronous `getBoundingClientRect`
+# of the map, so cursor-anchored zoom / 1:1 drag always read the live geometry
+# (Dioxus's `get_client_rect` is async, too late for the in-flight event).
+web-sys = { version = "=0.3.95", features = ["Window", "Document", "Element", "DomRect"], optional = true }
+
 [features]
 default = []
-web = ["dioxus/web"]
+web = ["dioxus/web", "dep:web-sys"]
 server = ["dioxus/server", "dep:serde_json"]
 
 # The release profile applies to BOTH the wasm client and the native server, so

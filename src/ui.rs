@@ -21,6 +21,25 @@ use crate::viewport::{clamp_view, fit_aspect, fly, pretty_cat, unit_class, view_
 /// The venue resource, shared with the map layer through context.
 pub type VenueRes = Resource<ServerFnResult<Venue>>;
 
+/// The map SVG's live size and viewport origin `(w, h, x, y)`, read straight from
+/// the DOM. Dioxus's `get_client_rect` is async — too late for the wheel/pointer
+/// event in flight — so we measure synchronously here and the cached values never
+/// go stale (after a window resize, mobile rotation, URL-bar show/hide, …).
+#[cfg(feature = "web")]
+fn map_rect() -> Option<(f64, f64, f64, f64)> {
+    let el = web_sys::window()?
+        .document()?
+        .query_selector("svg.floor")
+        .ok()??;
+    let r = el.get_bounding_client_rect();
+    Some((r.width(), r.height(), r.left(), r.top()))
+}
+
+#[cfg(not(feature = "web"))]
+fn map_rect() -> Option<(f64, f64, f64, f64)> {
+    None
+}
+
 /// Clear a status message after a few seconds so it reads as a transient toast —
 /// but only if nothing newer has replaced it in the meantime.
 fn dismiss_toast(mut msg: Signal<String>) {
@@ -159,12 +178,9 @@ pub fn MapView() -> Element {
                                 svg_px.set((r.size.width, r.size.height));
                                 svg_org.set((r.origin.x, r.origin.y));
                             }
-                            // Two native listeners Dioxus can't express from rsx:
-                            //  - a non-passive `wheel` so pinch/scroll zoom only the map, not
-                            //    the whole page (the browser's ctrl+wheel default);
-                            //  - pointer capture on press so a drag keeps panning even when the
-                            //    cursor leaves the map, and the release is always delivered.
-                            // Dioxus still receives both events for the zoom/pan logic itself.
+                            // Two native listeners Dioxus can't express from rsx: a non-passive
+                            // `wheel` (so pinch/scroll zoom the map, not the page) and pointer
+                            // capture on press (so a drag keeps panning when the cursor leaves).
                             let _ = document::eval(
                                 r#"const s = document.querySelector('svg.floor');
                                    if (s && !s.dataset.mapinit) {
@@ -178,6 +194,12 @@ pub fn MapView() -> Element {
                             let c = evt.client_coordinates();
                             drag.set(Some((c.x, c.y)));
                             panned.set(false);
+                            // Refresh geometry at gesture start so the drag tracks 1:1 even
+                            // after a resize (the move handler then reads the fresh values).
+                            if let Some((w, h, ox, oy)) = map_rect() {
+                                svg_px.set((w, h));
+                                svg_org.set((ox, oy));
+                            }
                         },
                         onpointerup: move |_| drag.set(None),
                         onpointermove: move |evt| {
@@ -200,8 +222,14 @@ pub fn MapView() -> Element {
                         // point under the pointer stays put. Scroll down zooms out.
                         onwheel: move |evt| {
                             if let Some(Ok(vv)) = venue.read().as_ref() {
-                                let (w, h) = svg_px();
-                                let (ox, oy) = svg_org();
+                                // Re-measure synchronously so anchoring uses the live geometry
+                                // even right after a resize/rotation (the cached signals can be
+                                // stale); refresh them too so the next render matches.
+                                let (w, h, ox, oy) = map_rect()
+                                    .unwrap_or((svg_px().0, svg_px().1, svg_org().0, svg_org().1));
+                                svg_px.set((w, h));
+                                svg_org.set((ox, oy));
+                                let aspect = (w / h.max(1.0)).max(0.01);
                                 let cur = fit_aspect(view_of(vv, view()), aspect);
                                 // Pointer position within the map (no letterbox → linear).
                                 let c = evt.client_coordinates();
